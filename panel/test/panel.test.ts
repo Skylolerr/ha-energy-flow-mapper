@@ -5510,9 +5510,14 @@ describe("hints and solar setup", () => {
       pick.click();
       await settle(el);
       const choices = [...dialogEl(el).querySelectorAll<HTMLButtonElement>("button.solar-choice")];
-      // Not the solar's own meter.
-      expect(choices.map((b) => b.textContent!.trim())).toEqual(["Server & co", "Sonos amp", "TV"]);
-      choices[2].click();
+      // The house connection first, not the solar's own meter.
+      expect(choices.map((b) => b.textContent!.trim())).toEqual([
+        "At the house connection (not in a circuit)",
+        "Server & co",
+        "Sonos amp",
+        "TV",
+      ]);
+      choices[3].click();
       await settle(el);
       expect(lastCall(mock, "energy_flow_mapper/place_solar")).toMatchObject({ solar: "sensor.solar", stat: "sensor.tv" });
       expect(placed(el)?.dataset.at).toBe("sensor.tv");
@@ -5548,6 +5553,21 @@ describe("hints and solar setup", () => {
       snap.solar_places = { "sensor.solar": "sensor.server" };
       const el = await mount(placeMock(snap));
       expect(node(el, "sensor.server").querySelector(".hint-mark")).toBeNull();
+    });
+
+    it("a solar at the house connection keeps the returned-energy hint", async () => {
+      const snap = solarSnapshot();
+      snap.solar_places = { "sensor.solar": "home" };
+      snap.hints = [
+        {
+          code: "returned_energy",
+          stat: "sensor.server",
+          kind: "electricity",
+          data: { entity_id: "sensor.server_returned", disabled: false },
+        },
+      ];
+      const el = await mount(placeMock(snap));
+      expect(node(el, "sensor.server").querySelector(".hint-mark")).not.toBeNull();
     });
 
     it("in the list, dragging the solar tag moves the solar, not the device", async () => {
@@ -5624,13 +5644,55 @@ describe("hints and solar setup", () => {
       expect(root(withSolar).querySelector(".solar-howto")).toBeNull();
     });
 
-    it("is not dropped on the solar's own meter or on Home", async () => {
+    it("dropped on Home, the solar feeds in at the house connection", async () => {
+      const mock = placeMock();
+      const el = await mount(mock);
+      drag(freeSolar(el)!, root(el).querySelector<HTMLElement>(".block.home")!);
+      await settle(el);
+      expect(lastCall(mock, "energy_flow_mapper/place_solar")).toMatchObject({ solar: "sensor.solar", stat: "home" });
+      expect(freeSolar(el)).toBeNull();
+      expect(placed(el)).toBeNull();
+    });
+
+    it("the picker offers the house connection first", async () => {
+      const mock = placeMock();
+      const el = await mount(mock);
+      freeSolar(el)!.querySelector<HTMLButtonElement>("button.solar-pick")!.click();
+      await settle(el);
+      const first = dialogEl(el).querySelector<HTMLButtonElement>("button.solar-choice")!;
+      expect(first.textContent).toContain("At the house connection");
+      first.click();
+      await settle(el);
+      expect(lastCall(mock, "energy_flow_mapper/place_solar")).toMatchObject({ stat: "home" });
+    });
+
+    it("the solar source says where it feeds in, and the placement can be removed there", async () => {
+      const snap = solarSnapshot();
+      snap.solar_places = { "sensor.solar": "home" };
+      const mock = placeMock(snap);
+      const el = await mount(mock);
+      root(el).querySelector<HTMLElement>('.block.source[data-role="production"]')!.click();
+      await settle(el);
+      expect(dialogEl(el).textContent).toContain("Feeds in at the house connection");
+      dialogButton(el, "Remove placement")!.click();
+      await settle(el);
+      expect(lastCall(mock, "energy_flow_mapper/place_solar")).toMatchObject({ solar: "sensor.solar", stat: null });
+      expect(freeSolar(el)).not.toBeNull();
+
+      const at = solarSnapshot();
+      at.solar_places = { "sensor.solar": "sensor.tv" };
+      const other = await mount(placeMock(at));
+      root(other).querySelector<HTMLElement>('.block.source[data-role="production"]')!.click();
+      await settle(other);
+      expect(dialogEl(other).textContent).toContain("Feeds into TV");
+    });
+
+    it("is not dropped on the solar's own meter", async () => {
       const snap = solarSnapshot();
       snap.prefs.device_consumption.push({ stat_consumption: "sensor.solar" });
       const mock = placeMock(snap);
       const el = await mount(mock);
       drag(freeSolar(el)!, node(el, "sensor.solar"));
-      drag(freeSolar(el)!, root(el).querySelector<HTMLElement>(".block.home")!);
       await settle(el);
       expect(lastCall(mock, "energy_flow_mapper/place_solar")).toBeUndefined();
       expect(lastCall(mock, "energy_flow_mapper/solar_setup_preview")).toBeUndefined();

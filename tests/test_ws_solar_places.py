@@ -65,6 +65,22 @@ async def test_place_solar_refuses_the_solar_itself_and_empty_values(
     assert got["solar_places"] == {}
 
 
+@pytest.mark.usefixtures("loaded_entry")
+async def test_place_solar_at_the_house_connection(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    """`home`: the solar feeds in at the house connection, in no circuit.
+
+    It only hides the panel's block; no device holds the solar by it.
+    """
+    response = await send(
+        hass_ws_client, hass, type=f"{DOMAIN}/place_solar", solar=SOLAR, stat="home"
+    )
+    assert response["result"] == {"places": {SOLAR: "home"}}
+    card = await send(hass_ws_client, hass, type=f"{DOMAIN}/card")
+    assert card["result"]["solar_places"] == {}
+
+
 async def test_place_solar_needs_an_admin(
     hass: HomeAssistant,
     hass_ws_client: WebSocketGenerator,

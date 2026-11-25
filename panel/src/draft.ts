@@ -891,6 +891,13 @@ export function coverage(home: number | null, tops: (number | null)[]): number |
   return tops.reduce<number>((sum, v) => sum + (v ?? 0), 0) / home;
 }
 
+/**
+ * The place of a solar that feeds in at the house connection, in no circuit
+ * (a roof solar at the main panel): its block leaves the free sensors, and no
+ * device holds the solar by it.
+ */
+export const SOLAR_AT_HOME = "home";
+
 /** Statistic of each solar source, in the order of the sources. */
 function solarStats(sources: Source[]): string[] {
   return sources.filter((s) => s.type === "solar" && typeof s.stat_energy_from === "string").map((s) => s.stat_energy_from!);
@@ -914,10 +921,10 @@ export function solarPlaces(sources: Source[], devices: Device[], places: Record
   return found;
 }
 
-/** The solar sources (statistics) that are placed at no device of the draft. */
+/** The solar sources (statistics) placed at no device of the draft, nor at the house connection. */
 export function freeSolars(sources: Source[], devices: Device[], places: Record<string, string>): string[] {
   const placed = new Set([...solarPlaces(sources, devices, places).values()].flat());
-  return solarStats(sources).filter((solar) => !placed.has(solar));
+  return solarStats(sources).filter((solar) => !placed.has(solar) && places[solar] !== SOLAR_AT_HOME);
 }
 
 /**
@@ -965,9 +972,10 @@ export function solarElsewhere(
 
 /**
  * What dropping the block of `solar` on `target` does: "place" at a device
- * whose meter counts the solar already, "setup" (the guided setup) at any
- * other device, null where it cannot go: no device of `devices`, the solar's
- * own meter or one that is the solar (`holds`), or where it is placed.
+ * whose meter counts the solar already or at the house connection
+ * (SOLAR_AT_HOME), "setup" (the guided setup) at any other device, null where
+ * it cannot go: no device of `devices`, the solar's own meter or one that is
+ * the solar (`holds`), or where it is placed.
  */
 export function solarDrop(
   solar: string,
@@ -977,6 +985,9 @@ export function solarDrop(
   counted: Record<string, string[]>,
   holds: Record<string, "solar" | "holder">,
 ): "place" | "setup" | null {
+  if (target === SOLAR_AT_HOME) {
+    return places[solar] === SOLAR_AT_HOME ? null : "place";
+  }
   if (
     target === solar ||
     holds[target] === "solar" ||

@@ -27,6 +27,7 @@ import {
   solarDrop,
   solarElsewhere,
   solarPlaces,
+  SOLAR_AT_HOME,
   type SourceRow,
 } from "./draft";
 import { anonymize, diagramSize, diagramSvg, type ExportBlock, type ExportEdge, svgToPng } from "./export";
@@ -1245,7 +1246,12 @@ export class EnergyFlowMapperPanel extends LitElement {
       const counted = new Set(
         this.draftOf("electricity").flatMap((d) => this._snapshot?.solar_counted?.[d.stat_consumption] ?? []),
       );
-      return this._hasSolar() && this._freeSolarStats(true).some((solar) => !counted.has(solar));
+      // The house connection is no circuit: it holds nothing, as in the backend.
+      const inCircuits = Object.fromEntries(Object.entries(this._places).filter(([, at]) => at !== SOLAR_AT_HOME));
+      return (
+        this._hasSolar() &&
+        freeSolars(this.draftSources, this.draftOf("electricity"), inCircuits).some((solar) => !counted.has(solar))
+      );
     }
     if (this._signFixedByPower(hint)) {
       // Its fix is to set the device's power to none; the backend then stops comparing.
@@ -1847,7 +1853,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       return false;
     }
     if (dragged.kind === "solar") {
-      return !target.startsWith(SOURCE_TARGET) && this._solarDrop(dragged.stat, target) !== null;
+      return !target.startsWith(SOURCE_TARGET) && this._solarDrop(dragged.stat, this._solarTarget(target)) !== null;
     }
     if (target.startsWith(SOURCE_TARGET)) {
       if (dragged.kind === "device") {
@@ -1940,7 +1946,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       return;
     }
     if (dragged.kind === "solar") {
-      this._putSolar(dragged.stat, target);
+      this._putSolar(dragged.stat, this._solarTarget(target));
       return;
     }
     if (target.startsWith(SOURCE_TARGET)) {
@@ -3081,6 +3087,11 @@ export class EnergyFlowMapperPanel extends LitElement {
     }));
   }
 
+  /** Home, as a target of a solar block, is the house connection. */
+  private _solarTarget(target: string): string {
+    return target === HOME ? SOLAR_AT_HOME : target;
+  }
+
   /** A solar dropped or picked at `target`: on a meter that counts it, only placed; else the setup opens. */
   _putSolar(solar: string, target: string): void {
     if (this._solarDrop(solar, target) === "place") {
@@ -3105,7 +3116,9 @@ export class EnergyFlowMapperPanel extends LitElement {
       this._showToast(
         stat === null
           ? this._t("solar_block_removed", { solar: this._solarName(solar) })
-          : this._t("solar_block_placed", { solar: this._solarName(solar), device: this._name(stat) }),
+          : stat === SOLAR_AT_HOME
+            ? this._t("solar_block_at_home", { solar: this._solarName(solar) })
+            : this._t("solar_block_placed", { solar: this._solarName(solar), device: this._name(stat) }),
       );
     } catch (err) {
       this._showToast(errorText(this.hass, err));
@@ -4124,6 +4137,30 @@ export class EnergyFlowMapperPanel extends LitElement {
         ${icon("dots")}
       </button>
     </div>`;
+  }
+
+  /** Where a solar source feeds in (a circuit or the house connection), with Remove placement. */
+  private _renderSolarWhere(solar: string): TemplateResult | typeof nothing {
+    const place = this._places[solar];
+    const atDevice = this.draftOf("electricity").some((d) => d.stat_consumption === place);
+    if (place !== SOLAR_AT_HOME && !atDevice) {
+      return nothing;
+    }
+    return html`<p class="solar-where">
+        ${icon("sun")}
+        ${place === SOLAR_AT_HOME
+          ? this._t("solar_source_at_home")
+          : this._t("solar_source_in", { device: this._name(place) })}
+      </p>
+      <button
+        class="solar-unplace"
+        @click=${() => {
+          this._close();
+          void this._placeSolar(solar, null);
+        }}
+      >
+        ${this._t("solar_place_remove")}
+      </button>`;
   }
 
   /** The list's mark of the solars placed at a device: a sun with the solar's name, click for its actions. */
@@ -5859,6 +5896,7 @@ export class EnergyFlowMapperPanel extends LitElement {
           ) < grids(this.draftSources);
         return html`<h2>${dialog.label}</h2>
           ${dialog.stat ? html`<p>${this._name(dialog.stat)}</p>` : nothing}
+          ${dialog.stat && dialog.role === "production" ? this._renderSolarWhere(dialog.stat) : nothing}
           ${dialog.stat ? this._renderHaIssues(dialog.stat) : nothing}
           ${dialog.stat ? this._renderHints(dialog.stat, dialog.role) : nothing}
           ${dialog.stat && assign && lastMeter ? html`<p class="hint">${this._t("source_last_meter")}</p>` : nothing}
@@ -6065,6 +6103,17 @@ export class EnergyFlowMapperPanel extends LitElement {
               : this._t("solar_pick_none", { solar: this._solarName(dialog.solar) })}
           </p>
           <div class="dialog-actions column-actions">
+            ${this._solarDrop(dialog.solar, SOLAR_AT_HOME) !== null
+              ? html`<button
+                  class="solar-choice"
+                  @click=${() => {
+                    this._close();
+                    this._putSolar(dialog.solar, SOLAR_AT_HOME);
+                  }}
+                >
+                  ${this._t("solar_place_home")}
+                </button>`
+              : nothing}
             ${targets.map(
               (d) => html`<button
                 class="solar-choice"
@@ -6970,6 +7019,14 @@ export class EnergyFlowMapperPanel extends LitElement {
     }
     .solar-howto {
       margin: 8px 0;
+    }
+    .solar-where {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .solar-where .mdi {
+      color: var(--energy-solar-color, #ff9800);
     }
     .solar-howto summary {
       cursor: pointer;

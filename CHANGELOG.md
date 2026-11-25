@@ -11,6 +11,21 @@ and Home Assistant show when they offer the update.
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-11-25
+
+> **Highlight:** a solar that feeds in at the house connection – a roof solar at the main
+> panel – no longer keeps asking where it feeds in.
+
+### ✨ Added
+
+- **Solar at the house connection:** drag the solar block onto *Home*, or pick *At the house
+  connection (not in a circuit)* in *Choose circuit…*. The block leaves the free sensors.
+  Tap the solar source to see where a solar feeds in – a circuit or the house connection –
+  and *Remove placement* to place it again. Hints about returned energy still show for such a
+  solar: the house connection is no circuit that holds it.
+
+*Tested with Home Assistant 2026.10.4 and 2026.11.2 · minimum 2026.10.0*
+
 ## [0.11.0] - 2026-11-25
 
 > **Highlight:** a solar that feeds into a circuit or a sub panel is counted right: *Solar

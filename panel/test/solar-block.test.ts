@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildTree, freeSolars, solarDrop, solarElsewhere, solarPlaces, sourceRows } from "../src/draft";
+import { buildTree, freeSolars, SOLAR_AT_HOME, solarDrop, solarElsewhere, solarPlaces, sourceRows } from "../src/draft";
 import { displayTree } from "../src/groups";
 import { BOX_H, layout, solarBlockId, untrackedId } from "../src/layout";
 import type { Device, Source } from "../src/types";
@@ -27,6 +27,12 @@ describe("solar places in the draft", () => {
     // The solar at a removed device is free again.
     expect(freeSolars([GRID, ROOF, GARAGE], DEVICES, places)).toEqual(["sensor.garage_pv"]);
     expect(freeSolars([GRID], DEVICES, places)).toEqual([]);
+  });
+
+  it("a solar at the house connection is neither free nor at a device", () => {
+    const places = { "sensor.roof": SOLAR_AT_HOME };
+    expect(solarPlaces([ROOF, GARAGE], DEVICES, places).size).toBe(0);
+    expect(freeSolars([ROOF, GARAGE], DEVICES, places)).toEqual(["sensor.garage_pv"]);
   });
 
   it("lists two solars at one device in source order", () => {
@@ -63,12 +69,16 @@ describe("dropping a solar block", () => {
     expect(solarDrop("sensor.roof", "f13", devices, {}, counted, holds)).toBe("setup");
   });
 
-  it("refuses the solar's own meter, a meter that is the solar, its place and no device", () => {
+  it("places at the house connection, unless it is there already", () => {
+    expect(solarDrop("sensor.roof", SOLAR_AT_HOME, devices, {}, counted, holds)).toBe("place");
+    expect(solarDrop("sensor.roof", SOLAR_AT_HOME, devices, { "sensor.roof": SOLAR_AT_HOME }, counted, holds)).toBeNull();
+  });
+
+  it("refuses the solar's own meter, a meter that is the solar, its place and no device (Home is the house connection)", () => {
     expect(solarDrop("sensor.roof", "sensor.roof", devices, {}, counted, holds)).toBeNull();
     expect(solarDrop("sensor.roof", "sensor.roof_copy", devices, {}, counted, holds)).toBeNull();
     expect(solarDrop("sensor.roof", "f11", devices, { "sensor.roof": "f11" }, counted, holds)).toBeNull();
     expect(solarDrop("sensor.roof", "gone", devices, {}, counted, holds)).toBeNull();
-    expect(solarDrop("sensor.roof", "home", devices, {}, counted, holds)).toBeNull();
   });
 });
 

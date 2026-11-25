@@ -365,6 +365,9 @@ circuit to move it. A meter that still counts a solar placed elsewhere gets a hi
 *Replace with …* to go back to the real meter. Tap the block → *Remove placement* takes
 only the mark away; the gross meter stays. A placed solar counts as held, so the hint
 about returned energy no longer shows for it. Each solar can be placed at one circuit.
+A solar that feeds in at the house connection (a roof solar at the main panel) goes onto
+*Home*, or *Choose circuit…* → *At the house connection*: its block then leaves the free
+sensors. Tapping a solar source shows where it feeds in, with *Remove placement*.
 The menu way, ⋮ → *Solar feeds in here…*, works as before and places the solar too.
 
 ### The methods

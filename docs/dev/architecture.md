@@ -241,7 +241,7 @@ All are `{DOMAIN}/<command>`, admin only (`@require_admin`) except `card`. Schem
 | `create_solar_setup` | the same, `method` required, `names?` ({role: name}), `offset`, `place?` | `entity_id`, `stat_rate` |
 | `ignore_suggestion`, `clear_suggestions` | `kind`, `stat`, `parent`; `kind?` | `ignored` |
 | `dismiss_hint` | `code`, `kind`, `stat`, `role?`, `hour?`, `day?` | `dismissed` |
-| `place_solar` | `solar`, `stat` (a meter, or null) | `places` |
+| `place_solar` | `solar`, `stat` (a meter, `home` for the house connection, or null) | `places` |
 
 The preview (`Plan.as_dict`): `method`, `suggested`, `rule`, `methods` (`[{method,
 offered, verified, reason}]`), `drawn`, `returned`, `invert`, `drawn_candidates` and
@@ -349,6 +349,10 @@ touches `panel/`.
 
 ### The solar block
 
+A solar placed at `home` (`SOLAR_AT_HOME`, a drop on Home or *At the house connection* in the
+picker) feeds in at the house connection: it is neither free nor at a device, its block leaves
+the free sensors, and it holds nothing for the hints (backend and panel). The solar source's
+dialog says where a solar feeds in, with *Remove placement*.
 `draft.ts` has the pure rules: `solarPlaces` (the saved places whose solar is a source and
 whose meter is an electricity device of the draft, device → solars), `freeSolars`,
 `solarElsewhere` (a device whose meter still counts a solar placed at another one, from
