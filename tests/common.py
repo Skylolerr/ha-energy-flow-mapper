@@ -7,6 +7,11 @@ tests use for the minimum version. Only one of them is ever installed.
 
 from __future__ import annotations
 
+from copy import deepcopy
+from typing import Any
+
+from homeassistant.components.energy import data as energy_data
+
 try:
     from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
     from pytest_homeassistant.typing import (
@@ -24,8 +29,34 @@ except ImportError:  # Home Assistant before 2026.11
     )
 
 __all__ = [
+    "HA_GAS_DEVICES",
     "ClientSessionGenerator",
     "MockConfigEntry",
     "WebSocketGenerator",
+    "as_stored",
     "async_fire_time_changed",
 ]
+
+# Home Assistant 2026.12 added gas devices and removed `cost_adjustment_day`.
+HA_GAS_DEVICES = (
+    "device_consumption_gas" in energy_data.EnergyPreferences.__annotations__
+)
+_HA_COST_ADJUSTMENT = (
+    "cost_adjustment_day" in energy_data.GridSourceType.__annotations__
+)
+
+
+def as_stored(prefs: dict[str, Any]) -> dict[str, Any]:
+    """Return `prefs` as the installed Home Assistant keeps them.
+
+    From 2026.12 on, Home Assistant drops `cost_adjustment_day` from grid
+    connections and adds the gas device list; older releases keep the
+    preferences as they are.
+    """
+    stored = deepcopy(prefs)
+    if not _HA_COST_ADJUSTMENT:
+        for source in stored.get("energy_sources", []):
+            source.pop("cost_adjustment_day", None)
+    if HA_GAS_DEVICES and "device_consumption" in stored:
+        stored.setdefault("device_consumption_gas", [])
+    return stored

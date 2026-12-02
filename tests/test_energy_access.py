@@ -17,13 +17,14 @@ from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.energy_flow_mapper import energy_access
 
+from .common import HA_GAS_DEVICES, as_stored
 from .conftest import ENERGY_PREFS
 
 
 async def test_get_prefs_is_a_deep_copy(hass: HomeAssistant) -> None:
     """Changing the returned prefs does not touch the manager's data."""
     prefs = await energy_access.async_get_prefs(hass)
-    assert prefs == ENERGY_PREFS
+    assert prefs == as_stored(ENERGY_PREFS)
     prefs["device_consumption"][0]["name"] = "Changed"
     manager = await async_get_manager(hass)
     assert manager.data is not None
@@ -57,7 +58,7 @@ async def test_write_replaces_only_given_keys(
     await energy_access.async_write(hass, {"device_consumption": devices})
     prefs = await energy_access.async_get_prefs(hass)
     assert prefs["device_consumption"] == devices
-    assert prefs["energy_sources"] == ENERGY_PREFS["energy_sources"]
+    assert prefs["energy_sources"] == as_stored(ENERGY_PREFS)["energy_sources"]
     assert prefs["energy_sources"][0]["number_energy_price"] == 0.3
 
 
@@ -87,7 +88,7 @@ async def test_write_uses_home_assistant_schemas(
     with pytest.raises(HomeAssistantError) as err:
         await energy_access.async_write(hass, update)
     assert err.value.translation_key == "rejected_by_home_assistant"
-    assert await energy_access.async_get_prefs(hass) == ENERGY_PREFS
+    assert await energy_access.async_get_prefs(hass) == as_stored(ENERGY_PREFS)
 
 
 async def test_write_notifies_listeners(hass: HomeAssistant) -> None:
@@ -141,6 +142,8 @@ async def test_async_validation_passes_through(hass: HomeAssistant) -> None:
             ],
         ],
         "device_consumption_water": [],
+        # Every list Home Assistant checks comes back, gas from 2026.12 on.
+        **({"device_consumption_gas": []} if HA_GAS_DEVICES else {}),
     }
 
 

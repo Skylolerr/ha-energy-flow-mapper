@@ -25,7 +25,7 @@ from custom_components.energy_flow_mapper import websocket as websocket_module
 from custom_components.energy_flow_mapper.const import DOMAIN, STORAGE_KEY
 from custom_components.energy_flow_mapper.hierarchy import DeviceKind
 
-from .common import MockConfigEntry, WebSocketGenerator
+from .common import MockConfigEntry, WebSocketGenerator, as_stored
 from .conftest import ENERGY_PREFS, _meter
 
 pytestmark = pytest.mark.usefixtures("sensors")
@@ -60,7 +60,7 @@ async def test_get(hass: HomeAssistant, hass_ws_client: WebSocketGenerator) -> N
     response = await send(hass_ws_client, hass, type=f"{DOMAIN}/get")
     assert response["success"]
     result = response["result"]
-    assert result["prefs"] == ENERGY_PREFS
+    assert result["prefs"] == as_stored(ENERGY_PREFS)
     assert len(result["hash"]) == 16
     assert result["stats"]["sensor.main_energy"]["name"] == "Main energy"
     assert [c["stat"] for c in result["candidates"]] == [
@@ -232,7 +232,7 @@ async def test_save_water(
     runtime = hass.config_entries.async_loaded_entries(DOMAIN)[0].runtime_data
     backup = runtime.backups.get(response["result"]["backup_id"])
     assert backup["data"] == {
-        "energy_sources": ENERGY_PREFS["energy_sources"],
+        "energy_sources": as_stored(ENERGY_PREFS)["energy_sources"],
         "device_consumption_water": [],
     }
 
@@ -270,7 +270,7 @@ async def test_save_gas(
     )
     assert response["success"], response
     prefs = await energy_access.async_get_prefs(hass)
-    assert prefs["energy_sources"] == ENERGY_PREFS["energy_sources"]
+    assert prefs["energy_sources"] == as_stored(ENERGY_PREFS)["energy_sources"]
 
 
 @pytest.mark.usefixtures("loaded_entry")
@@ -423,7 +423,7 @@ async def test_save_with_backup_and_restore(
         "included_in_stat": "sensor.main_energy",
     }
     assert devices["sensor.garage_energy"]["name"] == "Garage"
-    assert prefs["energy_sources"] == ENERGY_PREFS["energy_sources"]
+    assert prefs["energy_sources"] == as_stored(ENERGY_PREFS)["energy_sources"]
 
     response = await send(hass_ws_client, hass, type=f"{DOMAIN}/backups")
     (backup,) = response["result"]["backups"]
@@ -443,7 +443,7 @@ async def test_save_with_backup_and_restore(
     )
     assert response["success"], response
     assert response["result"]["hash"] == base_hash
-    assert await energy_access.async_get_prefs(hass) == ENERGY_PREFS
+    assert await energy_access.async_get_prefs(hass) == as_stored(ENERGY_PREFS)
 
     # Restoring created a backup of the state before the restore.
     response = await send(hass_ws_client, hass, type=f"{DOMAIN}/backups")
@@ -549,7 +549,7 @@ async def test_rejected_by_home_assistant(
     assert response["error"]["translation_key"] == "rejected_by_home_assistant"
     response = await send(hass_ws_client, hass, type=f"{DOMAIN}/backups")
     assert response["result"]["backups"] == []
-    assert await energy_access.async_get_prefs(hass) == ENERGY_PREFS
+    assert await energy_access.async_get_prefs(hass) == as_stored(ENERGY_PREFS)
 
 
 @pytest.mark.usefixtures("loaded_entry")
@@ -1448,7 +1448,7 @@ async def test_export_current_and_backup(
     assert document["source"] == "current"
     assert dt_util.parse_datetime(document["exported"]) is not None
     assert document["data"] == {
-        "energy_sources": ENERGY_PREFS["energy_sources"],
+        "energy_sources": as_stored(ENERGY_PREFS)["energy_sources"],
         "device_consumption": ENERGY_PREFS["device_consumption"],
         "device_consumption_water": [],
         "groups": {"electricity": [], "water": []},
@@ -1523,7 +1523,7 @@ async def test_import_round_trip(
     )
     assert response["success"], response
     assert response["result"]["backup_id"]
-    assert await energy_access.async_get_prefs(hass) == ENERGY_PREFS
+    assert await energy_access.async_get_prefs(hass) == as_stored(ENERGY_PREFS)
     response = await send(hass_ws_client, hass, type=f"{DOMAIN}/backups")
     assert response["result"]["backups"][0]["summary"] == {"imported": 1}
 
@@ -1590,7 +1590,7 @@ async def test_import_refused(
         document=document,
     )
     assert response["error"]["translation_key"] == translation_key
-    assert await energy_access.async_get_prefs(hass) == ENERGY_PREFS
+    assert await energy_access.async_get_prefs(hass) == as_stored(ENERGY_PREFS)
     response = await send(hass_ws_client, hass, type=f"{DOMAIN}/backups")
     assert response["result"]["backups"] == []
 
@@ -1815,7 +1815,7 @@ async def test_home_meter_refused_without_support(
             changes=[change],
         )
         assert response["error"]["translation_key"] == "home_not_supported"
-    assert await energy_access.async_get_prefs(hass) == ENERGY_PREFS
+    assert await energy_access.async_get_prefs(hass) == as_stored(ENERGY_PREFS)
 
 
 @pytest.mark.usefixtures("loaded_entry", "home_supported")
@@ -2011,7 +2011,7 @@ async def test_home_meter_restore_and_import_refused_without_support(
             document=document,
         )
         assert response["error"]["translation_key"] == "home_not_supported"
-    assert await energy_access.async_get_prefs(hass) == ENERGY_PREFS
+    assert await energy_access.async_get_prefs(hass) == as_stored(ENERGY_PREFS)
 
 
 @pytest.mark.usefixtures("loaded_entry")
