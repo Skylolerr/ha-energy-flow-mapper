@@ -112,7 +112,7 @@ export function formatFlow(hass: HomeAssistant | undefined, litresPerMinute: num
 
 /** Energy units a gas meter may be measured in; its period value comes in kWh. */
 export const GAS_ENERGY_UNITS: readonly string[] = [
-  "mWh", "Wh", "kWh", "MWh", "GWh", "TWh", "J", "kJ", "MJ", "GJ", "cal", "kcal", "Mcal", "Gcal",
+  "mWh", "Wh", "kWh", "MWh", "GWh", "TWh", "J", "kJ", "MJ", "GJ", "cal", "kcal", "Mcal", "Gcal", "thm",
 ];
 
 /** Whether a gas meter with this unit is measured by energy rather than by volume. */

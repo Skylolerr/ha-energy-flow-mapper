@@ -17,11 +17,13 @@ import {
   ambiguousDevices,
   homeNow,
   isBatteryDirection,
+  mixedUnitParents,
   moveTargets,
   parsePowerConfig,
   tabKind,
   kindField,
   powerInWatts,
+  powerStats,
   rateValue,
   sourceKind,
   sourceNow,
@@ -486,6 +488,27 @@ describe("names and power", () => {
   });
 });
 
+describe("mixedUnitParents", () => {
+  it("finds gas parents whose children count in another kind of unit", () => {
+    const roots = buildTree([
+      device("house_m3"),
+      device("boiler_kwh", "house_m3"),
+      device("stove_m3", "house_m3"),
+      device("floor_kwh"),
+      device("room_kwh", "floor_kwh"),
+      device("unknown", "floor_kwh"),
+    ]);
+    const byEnergy: Record<string, boolean> = {
+      house_m3: false,
+      boiler_kwh: true,
+      stove_m3: false,
+      floor_kwh: true,
+      room_kwh: true,
+    };
+    expect([...mixedUnitParents(roots, (stat) => byEnergy[stat] ?? null)]).toEqual(["house_m3"]);
+  });
+});
+
 describe("battery measured per direction (HA 2026.12)", () => {
   const battery = {
     type: "battery",
@@ -504,6 +527,7 @@ describe("battery measured per direction (HA 2026.12)", () => {
       ["to_home", "bat_to_home", "to_home_power"],
       ["to_grid", "bat_to_grid", undefined],
     ]);
+    expect(powerStats(battery)).toEqual(["net_power", "from_grid_power", "to_home_power"]);
     expect(isBatteryDirection("to_home")).toBe(true);
     expect(isBatteryDirection("discharge")).toBe(false);
   });

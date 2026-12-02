@@ -583,6 +583,23 @@ export function sourceNow(
   }
 }
 
+/**
+ * The devices whose children count in another kind of unit: a gas meter counts
+ * a volume (m³) or an energy (kWh), and `byEnergy` tells which (null when not
+ * known). A volume minus an energy means nothing, so these get no untracked
+ * value; mirrors `hierarchy.mixed_unit_parents`.
+ */
+export function mixedUnitParents(nodes: TreeNode[], byEnergy: (stat: string) => boolean | null): Set<string> {
+  const found = new Set<string>();
+  for (const node of walk(nodes)) {
+    const own = byEnergy(node.stat);
+    if (own !== null && node.children.some((c) => (byEnergy(c.stat) ?? own) !== own)) {
+      found.add(node.stat);
+    }
+  }
+  return found;
+}
+
 /** Own value minus children for each node with children (null without an own value). */
 export function untracked(
   nodes: TreeNode[],
@@ -677,7 +694,17 @@ export function sourceKind(source: Source): Tab {
   return source.type === "water" || source.type === "gas" ? source.type : "electricity";
 }
 
-const POWER_CONFIG_KEYS = ["stat_rate", "stat_rate_inverted", "stat_rate_from", "stat_rate_to"] as const;
+// The last four are a battery's directions (HA 2026.12); as hierarchy.POWER_CONFIG_KEYS.
+const POWER_CONFIG_KEYS = [
+  "stat_rate",
+  "stat_rate_inverted",
+  "stat_rate_from",
+  "stat_rate_to",
+  "stat_rate_from_grid",
+  "stat_rate_from_solar",
+  "stat_rate_to_home",
+  "stat_rate_to_grid",
+] as const;
 
 /** Power sensors of a source: `stat_rate`, then those of `power_config`. */
 export function powerStats(source: Source): string[] {

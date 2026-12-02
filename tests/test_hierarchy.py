@@ -33,6 +33,7 @@ from custom_components.energy_flow_mapper.hierarchy import (
     home_stats,
     home_untracked,
     issue_dicts,
+    mixed_unit_parents,
     new_errors,
     parent_map,
     plausibility,
@@ -2181,6 +2182,28 @@ def test_ambiguous_devices_only_when_the_entity_part_tells_them_apart() -> None:
     }
     named = [*two, {"stat_consumption": "sensor.hall_total", "name": "Ceiling light"}]
     assert ambiguous_devices(named, labels, full) == {"sensor.hall", "sensor.stairs"}
+
+
+def test_mixed_unit_parents() -> None:
+    """Gas: a parent and a child in volume and energy cannot be subtracted."""
+    roots = build_tree(
+        [
+            device("sensor.house_m3"),
+            device("sensor.boiler_kwh", "sensor.house_m3"),
+            device("sensor.stove_m3", "sensor.house_m3"),
+            device("sensor.floor_kwh"),
+            device("sensor.room_kwh", "sensor.floor_kwh"),
+            device("sensor.unknown", "sensor.floor_kwh"),
+        ]
+    )
+    by_energy = {
+        "sensor.house_m3": False,
+        "sensor.boiler_kwh": True,
+        "sensor.stove_m3": False,
+        "sensor.floor_kwh": True,
+        "sensor.room_kwh": True,
+    }
+    assert mixed_unit_parents(roots, by_energy) == {"sensor.house_m3"}
 
 
 def test_set_rate_sets_and_clears() -> None:

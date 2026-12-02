@@ -29,6 +29,7 @@ from homeassistant.util.unit_conversion import VolumeConverter
 from . import energy_access
 from .candidates import (
     DEVICE_UNITS,
+    ENERGY_UNITS,
     async_candidates,
     async_child_pairs,
     async_external_candidates,
@@ -98,6 +99,7 @@ from .hierarchy import (
     home_stats,
     home_untracked,
     issue_dicts,
+    mixed_unit_parents,
     new_errors,
     plausibility,
     prefs_hash,
@@ -381,11 +383,12 @@ async def _async_current(
     return prefs, groups
 
 
-def _refuse_home_without_support(update: Mapping[str, Any]) -> None:
+def _refuse_home_without_support(update: dict[str, Any]) -> None:
     """Refuse what restored or imported lists hold that HA does not know.
 
     A home meter needs 2026.11, gas devices 2026.12: an older release would
-    drop them without a word.
+    drop them without a word. An empty gas list (a file exported on 2026.12)
+    is left out of `update` there: there is nothing in it to lose.
     """
     if not energy_access.home_supported() and any(
         source.get("type") == "home" for source in update.get(KEY_SOURCES, [])
@@ -393,6 +396,8 @@ def _refuse_home_without_support(update: Mapping[str, Any]) -> None:
         raise _error("home_not_supported")
     if update.get(KEY_DEVICES_GAS):
         _refuse_gas(DeviceKind.GAS)
+    if not energy_access.gas_devices_supported():
+        update.pop(KEY_DEVICES_GAS, None)
 
 
 def _refuse_gas(kind: str | None) -> None:
@@ -1055,6 +1060,19 @@ async def websocket_energy(
     )
 
 
+def _gas_by_energy(hass: HomeAssistant, devices: list[Any]) -> dict[str, bool]:
+    """Return whether each gas meter counts energy (kWh) rather than volume.
+
+    Read from the entity's unit; a statistic without an entity is left out.
+    """
+    found: dict[str, bool] = {}
+    for device in devices:
+        state = hass.states.get(device[STAT])
+        if state is not None and (unit := state.attributes.get("unit_of_measurement")):
+            found[device[STAT]] = unit in ENERGY_UNITS
+    return found
+
+
 async def _async_period(
     hass: HomeAssistant,
     lists: dict[DeviceKind, list[Any]],
@@ -1097,12 +1115,22 @@ async def _async_period(
     issues: list[dict[str, Any]] = []
     for kind, devices in lists.items():
         roots = build_tree(devices)
-        rest |= untracked(roots, energy)
+        # Gas in m³ minus gas in kWh means nothing: such parents get neither.
+        mixed = (
+            mixed_unit_parents(roots, _gas_by_energy(hass, devices))
+            if kind is DeviceKind.GAS
+            else set()
+        )
+        rest |= {
+            stat: None if stat in mixed else value
+            for stat, value in untracked(roots, energy).items()
+        }
         issues += [
             issue.as_dict()
             for issue in plausibility(
                 roots, energy, min_amount=minimum[kind], kind=kind
             )
+            if issue.stat not in mixed
         ]
     start, end = period_range(period, now)
     result: dict[str, Any] = {
@@ -1298,7 +1326,6 @@ async def websocket_card(
         "water_unit": water_unit(hass),
         "gas_unit": gas_unit(hass),
         "home_supported": energy_access.home_supported(),
-        "entity_part_when_distinct": entity_part_when_distinct(),
     }
     allowed = stats | {
         rate for item in (*devices, *sources) if isinstance(rate := item.get(RATE), str)

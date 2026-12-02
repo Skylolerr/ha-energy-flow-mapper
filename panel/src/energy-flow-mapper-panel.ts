@@ -10,6 +10,7 @@ import {
   ambiguousDevices,
   homeNow,
   isBatteryDirection,
+  mixedUnitParents,
   sourceNow,
   powerStats,
   replaceChanges,
@@ -885,6 +886,28 @@ export class EnergyFlowMapperPanel extends LitElement {
     return devices.length > 0 && devices.every((d) => isEnergyUnit(this._info(d.stat_consumption)?.unit));
   }
 
+  /**
+   * Gas devices of a period whose children count in another kind of unit
+   * (m³ and kWh): their untracked value would mean nothing.
+   */
+  private _gasMixed(roots: TreeNode[]): Set<string> {
+    if (this._deviceKind() !== "gas" || this._period === "now") {
+      return new Set();
+    }
+    return mixedUnitParents(roots, (stat) => {
+      const unit = this._info(stat)?.unit;
+      return unit ? isEnergyUnit(unit) : null;
+    });
+  }
+
+  /** Whether the gas devices count in both volumes and energies (a sum of them means nothing). */
+  private _gasUnitsMixed(): boolean {
+    const units = this.draftOf("gas")
+      .map((d) => this._info(d.stat_consumption)?.unit)
+      .filter((u): u is string => !!u);
+    return units.some(isEnergyUnit) && units.some((u) => !isEnergyUnit(u));
+  }
+
   /** Format a value of `_values` for the current period and tab; `stat` is the meter it belongs to. */
   _formatValue(value: number, stat?: string): string {
     const kind = this._deviceKind();
@@ -894,6 +917,14 @@ export class EnergyFlowMapperPanel extends LitElement {
         : formatVolume(this.hass, value, this._waterUnit());
     }
     if (kind === "gas") {
+      const meter =
+        stat !== undefined &&
+        (this.draftOf("gas").some((d) => d.stat_consumption === stat) ||
+          this.draftSources.some((source) => source.stat_energy_from === stat));
+      if (this._period !== "now" && !meter && this._gasUnitsMixed()) {
+        // A group's sum of m³ and kWh.
+        return "–";
+      }
       return this._period === "now"
         ? formatGasFlow(this.hass, value, this._gasUnit())
         : formatGas(this.hass, value, this._gasByEnergy(stat), this._gasUnit());
@@ -3073,6 +3104,9 @@ export class EnergyFlowMapperPanel extends LitElement {
     const roots = buildTree(devices);
     const values = this._values(devices);
     const rest = untracked(roots, values);
+    for (const stat of this._gasMixed(roots)) {
+      rest.set(stat, null);
+    }
     const home = this._home();
     if (home?.value != null) {
       rest.set(HOME_ID, home.untracked);
@@ -3632,6 +3666,9 @@ export class EnergyFlowMapperPanel extends LitElement {
     const flows = new Map(result.edges.map((e) => [e.to, e.power]));
     const power = this._values(devices);
     const rest = untracked(buildTree(devices), power);
+    for (const stat of this._gasMixed(buildTree(devices))) {
+      rest.set(stat, null);
+    }
     const home = this._home();
     if (home?.value != null) {
       rest.set(HOME_ID, home.untracked);
@@ -4806,7 +4843,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     const volumeKey = kind === "water" ? "detail_volume" : kind === "gas" ? "detail_volume_gas" : "detail_energy";
     const roots = buildTree(devices);
     const values = this._values(devices);
-    const rest = untracked(roots, values).get(stat);
+    const rest = this._gasMixed(roots).has(stat) ? null : untracked(roots, values).get(stat);
     const energy = this._period === "now" ? undefined : (values.get(stat) ?? null);
     const issues = this._issuesFor(stat);
     const row = (label: StringKey, value: string | null | undefined) =>

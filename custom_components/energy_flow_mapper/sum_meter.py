@@ -21,7 +21,14 @@ from homeassistant.helpers import entity_registry as er
 from ._flow import async_run_helper_flow
 from .const import DOMAIN
 from .created_helpers import CreatedHelpers
-from .hierarchy import DEVICE_KEYS, KEY_SOURCES, RATE, STAT, DeviceKind
+from .hierarchy import (
+    DEVICE_KEYS,
+    KEY_SOURCES,
+    RATE,
+    SOURCE_STAT_KEYS,
+    STAT,
+    DeviceKind,
+)
 from .meter_inputs import (
     MAX_DEPTH,
     Cache,
@@ -129,7 +136,7 @@ def _settings_stats(prefs: Mapping[str, Any]) -> set[str]:
     for source in prefs.get(KEY_SOURCES, []):
         found |= {
             value
-            for key in ("stat_energy_from", "stat_energy_to", "stat_rate")
+            for key in (*SOURCE_STAT_KEYS, "stat_rate")
             if isinstance(value := source.get(key), str)
         }
         config = source.get("power_config")

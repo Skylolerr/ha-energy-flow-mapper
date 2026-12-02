@@ -2310,6 +2310,29 @@ describe("gas devices (Home Assistant 2026.12)", () => {
     };
   }
 
+  it("gives no untracked value where m³ and kWh meet", async () => {
+    const mock = gasMock();
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    snap.stats["sensor.stove"] = info("sensor.stove", "Stove", { unit: "kWh", device_class: "energy" });
+    mock.responses["energy_flow_mapper/energy"] = {
+      period: "week",
+      start: "2026-11-09T00:00:00+01:00",
+      end: "2026-11-16T00:00:00+01:00",
+      water_unit: "L",
+      gas_unit: "m³",
+      energy: { "sensor.boiler": 5, "sensor.stove": 45, "sensor.gas_main": 9 },
+      untracked: {},
+      issues: [],
+    };
+    const el = await gasTab(mock);
+    el.setPeriod("week");
+    await settle(el);
+    expect(node(el, "sensor.boiler").textContent).toContain("5 m³");
+    expect(node(el, "sensor.stove").textContent).toContain("45 kWh");
+    // 5 m³ − 45 kWh would be −40: no untracked value is shown.
+    expect(root(el).querySelector(".untracked")?.textContent ?? "").not.toContain("40");
+  });
+
   it("shows gas devices, meters and free gas meters in the gas tab", async () => {
     const el = await gasTab(gasMock());
     expect(root(el).querySelector(".diagram-card h2")!.textContent).toBe("Gas flow");

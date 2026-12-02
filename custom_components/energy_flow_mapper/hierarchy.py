@@ -1017,6 +1017,26 @@ def untracked(
     return result
 
 
+def mixed_unit_parents(
+    nodes: Sequence[Node], by_energy: Mapping[str, bool]
+) -> set[str]:
+    """Return the devices whose children count in another kind of unit.
+
+    A gas meter counts a volume (m³) or an energy (kWh); `by_energy` tells
+    which, for the meters it knows. A volume minus an energy means nothing,
+    so these devices get no untracked value and no plausibility warning.
+    """
+    return {
+        node.stat
+        for node in walk(nodes)
+        if (own := by_energy.get(node.stat)) is not None
+        and any(
+            (child := by_energy.get(c.stat)) is not None and child != own
+            for c in node.children
+        )
+    }
+
+
 def untracked_missing(
     nodes: Sequence[Node], values: Mapping[str, float | None]
 ) -> dict[str, list[str]]:

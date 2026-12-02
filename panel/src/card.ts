@@ -22,6 +22,7 @@ import {
   type SourceRow,
   type TreeNode,
   homeUntracked,
+  mixedUnitParents,
   untracked,
   untrackedMissing,
   walk,
@@ -352,6 +353,15 @@ export class EnergyFlowMapperCardView extends LitElement {
   _format(value: number, stat?: string): string {
     const kind = this.config?.kind;
     if (kind === "gas") {
+      const unitOf = (entity: string) => this.hass?.states[entity]?.attributes.unit_of_measurement;
+      const units = (this._data?.devices ?? []).map((d) => unitOf(d.stat)).filter((u): u is string => !!u);
+      const meter =
+        stat !== undefined &&
+        [...(this._data?.devices ?? []), ...(this._data?.sources ?? [])].some((m) => m.stat === stat);
+      if (this.config?.period !== "now" && !meter && units.some(isEnergyUnit) && units.some((u) => !isEnergyUnit(u))) {
+        // A group's sum of m³ and kWh.
+        return "–";
+      }
       const sent = this._data?.gas_unit;
       const unit = sent && !isEnergyUnit(sent) ? sent : this.hass?.config?.unit_system?.volume === "gal" ? "ft³" : "m³";
       return this.config?.period === "now"
@@ -501,6 +511,13 @@ export class EnergyFlowMapperCardView extends LitElement {
     const config = this.config!;
     const values = this._values(devices);
     const rest = untracked(roots, values);
+    if (config.kind === "gas" && config.period !== "now") {
+      // m³ minus kWh means nothing (as the panel).
+      const unitOf = (stat: string) => this.hass?.states[stat]?.attributes.unit_of_measurement;
+      for (const stat of mixedUnitParents(roots, (s) => (unitOf(s) ? isEnergyUnit(unitOf(s)) : null))) {
+        rest.set(stat, null);
+      }
+    }
     const home = this._home(roots, values);
     // The devices without a value whose share each untracked value includes.
     const missing = untrackedMissing(roots, values);

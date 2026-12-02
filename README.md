@@ -823,6 +823,9 @@ source when they differ by more than 0.5 kWh or 15 %, whichever is larger.
   settings of Home Assistant (as a gas device, they are accepted).
 - A battery measured per direction (Home Assistant 2026.12) is shown, but not changed in
   the panel yet: assign its meters and power sensors in the energy settings.
+- A sum meter of gas devices adds up gas meters (m³, ft³, …); gas meters that count kWh
+  cannot be summed. Where a gas meter in m³ and one in kWh meet in the tree, there is no
+  untracked value: a volume minus an energy means nothing.
 - "Create meter" needs a flow in litres, m³, ft³ or gallons per time unit (gas: no
   gallons); mL/s has no matching water unit.
 - An external statistic in m³ is offered as free water meter and as free gas meter; you

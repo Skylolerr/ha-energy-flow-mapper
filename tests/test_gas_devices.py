@@ -21,7 +21,7 @@ from custom_components.energy_flow_mapper.const import DOMAIN
 
 from .common import HA_GAS_DEVICES, MockConfigEntry, WebSocketGenerator
 from .conftest import _meter
-from .test_websocket import current_hash, send
+from .test_websocket import current_hash, energy_values, send  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("sensors")
 
@@ -314,3 +314,92 @@ async def test_gas_card_and_energy(
     assert card["kind"] == "gas"
     assert [d["stat"] for d in card["devices"]] == ["sensor.boiler_gas"]
     assert card["gas_unit"] in ("m³", "ft³")
+
+
+@pytest.mark.skipif(HA_GAS_DEVICES, reason="the settings have the gas list here")
+@pytest.mark.usefixtures("loaded_entry")
+async def test_file_from_2026_12_imports_on_older_releases(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    """An export of 2026.12 holds an empty gas list; older releases skip it."""
+    base_hash = await current_hash(hass_ws_client, hass)
+    document = {
+        "format": "energy_flow_mapper",
+        "version": 2,
+        "data": {
+            "device_consumption": [{"stat_consumption": "sensor.main_energy"}],
+            "device_consumption_gas": [],
+            "groups": {"electricity": [], "water": [], "gas": []},
+        },
+    }
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/import",
+        document=document,
+        base_hash=base_hash,
+    )
+    assert response["success"], response
+    prefs = await energy_access.async_get_prefs(hass)
+    assert prefs["device_consumption"] == [{"stat_consumption": "sensor.main_energy"}]
+    assert "device_consumption_gas" not in prefs
+
+
+@pytest.fixture(name="gas_energy")
+def _gas_energy(energy_values: dict[str, Any]) -> dict[str, Any]:  # noqa: F811
+    """Return the faked period values of `test_websocket`."""
+    return energy_values
+
+
+@needs_gas_devices
+@pytest.mark.usefixtures("loaded_entry")
+async def test_mixed_gas_units_give_no_untracked_value(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    gas_energy: dict[str, Any],
+) -> None:
+    """m³ minus kWh means nothing: no untracked value, no warning there."""
+    _meter(hass, "sensor.house_gas", device_class="gas", unit="m³")
+    _meter(hass, "sensor.boiler_gas", device_class="energy", unit="kWh")
+    _meter(hass, "sensor.stove_gas", device_class="gas", unit="m³")
+    _meter(hass, "sensor.oven_gas", device_class="gas", unit="m³")
+    base_hash = await current_hash(hass_ws_client, hass)
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/save",
+        base_hash=base_hash,
+        changes=[
+            {"type": "add", "stat": "sensor.house_gas", "kind": "gas"},
+            {
+                "type": "add",
+                "stat": "sensor.boiler_gas",
+                "parent": "sensor.house_gas",
+                "kind": "gas",
+            },
+            {"type": "add", "stat": "sensor.stove_gas", "kind": "gas"},
+            {
+                "type": "add",
+                "stat": "sensor.oven_gas",
+                "parent": "sensor.stove_gas",
+                "kind": "gas",
+            },
+        ],
+    )
+    assert response["success"], response
+    gas_energy.update(
+        {
+            "sensor.house_gas": 5.0,
+            "sensor.boiler_gas": 45.0,
+            "sensor.stove_gas": 2.0,
+            "sensor.oven_gas": 3.0,
+        }
+    )
+    response = await send(hass_ws_client, hass, type=f"{DOMAIN}/energy", period="week")
+    result = response["result"]
+    assert result["untracked"]["sensor.house_gas"] is None
+    # The same unit still gives an untracked value and its warning.
+    assert result["untracked"]["sensor.stove_gas"] == -1.0
+    assert [(i["code"], i["stat"]) for i in result["issues"] if i["kind"] == "gas"] == [
+        ("children_exceed_parent", "sensor.stove_gas")
+    ]

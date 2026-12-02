@@ -118,6 +118,8 @@ describe("formatting", () => {
     expect(formatGasFlow(hass("en"), 28.316846592, "ft³")).toBe("60 ft³/h");
     expect(isEnergyUnit("kWh")).toBe(true);
     expect(isEnergyUnit("MJ")).toBe(true);
+    // Every energy unit of Home Assistant, the US therm too.
+    expect(isEnergyUnit("thm")).toBe(true);
     expect(isEnergyUnit("m³")).toBe(false);
     expect(isEnergyUnit(null)).toBe(false);
   });
