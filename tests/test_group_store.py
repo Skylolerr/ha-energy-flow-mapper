@@ -30,7 +30,7 @@ async def test_save_and_load_again(
 ) -> None:
     store = GroupStore(hass)
     await store.async_load()
-    groups: Groups = {"electricity": [GROUP], "water": []}  # type: ignore[list-item]
+    groups: Groups = {"electricity": [GROUP], "water": [], "gas": []}  # type: ignore[list-item]
     await store.async_save(groups)
     assert store.groups() == groups
     assert hass_storage[GROUPS_STORAGE_KEY]["data"] == {"groups": groups}
@@ -66,7 +66,8 @@ async def test_load_damaged_file(
     }
     store = GroupStore(hass)
     await store.async_load()
-    assert store.groups() == {"electricity": [GROUP], "water": []}
+    # Gas groups are kept: gas devices exist from Home Assistant 2026.12 on.
+    assert store.groups() == {"electricity": [GROUP], "water": [], "gas": [GROUP]}
 
     hass_storage[GROUPS_STORAGE_KEY]["data"] = {"groups": {"water": "nonsense"}}
     other = GroupStore(hass)
@@ -87,7 +88,7 @@ async def test_load_damaged_file(
 async def test_groups_returns_a_copy(hass: HomeAssistant) -> None:
     store = GroupStore(hass)
     await store.async_load()
-    await store.async_save({"electricity": [GROUP], "water": []})  # type: ignore[list-item]
+    await store.async_save({"electricity": [GROUP], "water": [], "gas": []})  # type: ignore[list-item]
     store.groups()["electricity"][0]["members"].append("sensor.b")
     store.groups()["water"].append(GROUP)  # type: ignore[arg-type]
     assert store.groups()["electricity"][0]["members"] == ["sensor.a"]
@@ -97,7 +98,7 @@ async def test_groups_returns_a_copy(hass: HomeAssistant) -> None:
 async def test_save_stores_a_copy(hass: HomeAssistant) -> None:
     store = GroupStore(hass)
     await store.async_load()
-    groups: Groups = {"electricity": [dict(GROUP)], "water": []}  # type: ignore[list-item]
+    groups: Groups = {"electricity": [dict(GROUP)], "water": [], "gas": []}  # type: ignore[list-item]
     await store.async_save(groups)
     groups["electricity"][0]["name"] = "changed"
     assert store.groups()["electricity"][0]["name"] == "K"
@@ -111,17 +112,17 @@ async def test_migration_keeps_version_1_data(
         "version": 1,
         "minor_version": 0,
         "key": GROUPS_STORAGE_KEY,
-        "data": {"groups": {"electricity": [GROUP], "water": []}},
+        "data": {"groups": {"electricity": [GROUP], "water": [], "gas": []}},
     }
     store = GroupStore(hass)
     await store.async_load()
-    assert store.groups() == {"electricity": [GROUP], "water": []}
+    assert store.groups() == {"electricity": [GROUP], "water": [], "gas": []}
 
 
 async def test_remove(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None:
     store = GroupStore(hass)
     await store.async_load()
-    await store.async_save({"electricity": [GROUP], "water": []})  # type: ignore[list-item]
+    await store.async_save({"electricity": [GROUP], "water": [], "gas": []})  # type: ignore[list-item]
     await store.async_remove()
     assert GROUPS_STORAGE_KEY not in hass_storage
     assert store.groups() == empty_groups()

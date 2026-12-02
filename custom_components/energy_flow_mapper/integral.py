@@ -22,7 +22,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from ._flow import async_run_helper_flow
-from .candidates import FLOW_TIME_UNITS, INTEGRATION_DOMAIN
+from .candidates import FLOW_TIME_UNITS, GAS_FLOW_TIME_UNITS, INTEGRATION_DOMAIN
 from .const import DOMAIN
 from .hierarchy import DeviceKind
 
@@ -69,7 +69,7 @@ def energy_unit(power_unit: str | None) -> str:
 def _options(
     hass: HomeAssistant, source: str, kind: DeviceKind, base: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """Return the helper options: kWh for power, the flow's volume for water.
+    """Return the helper options: kWh for power, the flow's volume otherwise.
 
     `base` are the options to start from. A power in W gets the prefix k; any
     other power unit has its own prefix and gets none. A flow is integrated
@@ -82,9 +82,10 @@ def _options(
         return dict(base) if unit in (None, UnitOfPower.WATT) else without_prefix
     state = hass.states.get(source)
     unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) if state else None
-    if unit not in FLOW_TIME_UNITS:
+    flows = GAS_FLOW_TIME_UNITS if kind is DeviceKind.GAS else FLOW_TIME_UNITS
+    if unit not in flows:
         raise _failed()
-    return without_prefix | {"unit_time": FLOW_TIME_UNITS[unit]}
+    return without_prefix | {"unit_time": flows[unit]}
 
 
 def _failed() -> HomeAssistantError:
@@ -107,8 +108,9 @@ async def async_create_integral(
     setup's integrals.
 
     The integral of a flow gets no device class from the helper, so it is
-    shown as water through the entity registry, like "Show as" in the UI;
-    the energy dashboard only accepts water meters with that class.
+    shown as water or gas through the entity registry, like "Show as" in the
+    UI; the energy dashboard only accepts water and gas meters with that
+    class.
     """
     found = _options(hass, source, kind, options)
     entry_id, entity_id = await async_run_helper_flow(
@@ -117,8 +119,9 @@ async def async_create_integral(
         [{CONF_NAME: name, "source": source, **found}],
         _failed,
     )
-    if kind is DeviceKind.WATER:
-        er.async_get(hass).async_update_entity(
-            entity_id, device_class=SensorDeviceClass.WATER
+    if kind is not DeviceKind.ELECTRICITY:
+        device_class = (
+            SensorDeviceClass.GAS if kind is DeviceKind.GAS else SensorDeviceClass.WATER
         )
+        er.async_get(hass).async_update_entity(entity_id, device_class=device_class)
     return entry_id, entity_id

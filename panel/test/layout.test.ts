@@ -24,6 +24,7 @@ import {
   untrackedId,
   V_GAP,
   WATER_PLACEHOLDER_ROLES,
+  GAS_PLACEHOLDER_ROLES,
 } from "../src/layout";
 import type { Device } from "../src/types";
 
@@ -202,6 +203,17 @@ describe("water layout", () => {
     expect(empty.blocks.filter((b) => b.kind === "placeholder").map((b) => b.role)).toEqual(["water"]);
     const rows = sourceRows([{ type: "water", stat_energy_from: "meter" }]);
     const result = layout(buildTree(DEVICES), rows, new Map(), new Map(), new Set(), WATER_PLACEHOLDER_ROLES);
+    expect(result.blocks.some((b) => b.kind === "placeholder")).toBe(false);
+    expect(result.edges).toContainEqual({ from: "source:0", to: HOME_ID, kind: "source", power: null });
+  });
+});
+
+describe("gas layout", () => {
+  it("offers a gas meter as placeholder and lets gas flow into Home", () => {
+    const empty = layout(buildTree(DEVICES), [], new Map(), new Map(), new Set(), GAS_PLACEHOLDER_ROLES);
+    expect(empty.blocks.filter((b) => b.kind === "placeholder").map((b) => b.role)).toEqual(["gas"]);
+    const rows = sourceRows([{ type: "gas", stat_energy_from: "meter" }]);
+    const result = layout(buildTree(DEVICES), rows, new Map(), new Map(), new Set(), GAS_PLACEHOLDER_ROLES);
     expect(result.blocks.some((b) => b.kind === "placeholder")).toBe(false);
     expect(result.edges).toContainEqual({ from: "source:0", to: HOME_ID, kind: "source", power: null });
   });

@@ -46,6 +46,7 @@ METER_STATE_CLASSES = {SensorStateClass.TOTAL, SensorStateClass.TOTAL_INCREASING
 DEVICE_CLASSES = {
     DeviceKind.ELECTRICITY: SensorDeviceClass.ENERGY,
     DeviceKind.WATER: SensorDeviceClass.WATER,
+    DeviceKind.GAS: SensorDeviceClass.GAS,
 }
 
 

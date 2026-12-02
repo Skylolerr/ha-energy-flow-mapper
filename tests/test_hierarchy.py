@@ -36,6 +36,7 @@ from custom_components.energy_flow_mapper.hierarchy import (
     new_errors,
     parent_map,
     plausibility,
+    power_stats,
     prefs_hash,
     source_energy_stats,
     source_kind,
@@ -51,7 +52,12 @@ from custom_components.energy_flow_mapper.hierarchy import (
 
 ENERGY_UNITS = ("Wh", "kWh", "MWh")
 WATER_UNITS = ("L", "m³", "gal")
-UNITS = {DeviceKind.ELECTRICITY: ENERGY_UNITS, DeviceKind.WATER: WATER_UNITS}
+GAS_UNITS = ("m³", "ft³", "Wh", "kWh", "MWh")
+UNITS = {
+    DeviceKind.ELECTRICITY: ENERGY_UNITS,
+    DeviceKind.WATER: WATER_UNITS,
+    DeviceKind.GAS: GAS_UNITS,
+}
 
 
 def device(stat: str, parent: str | None = None, **extra: Any) -> dict[str, Any]:
@@ -316,6 +322,43 @@ def test_validate_water_devices_on_their_own() -> None:
     assert issues[-1].details == {"unit": "kWh"}
 
 
+def test_validate_gas_devices_on_their_own() -> None:
+    """Gas devices (Home Assistant 2026.12) are checked in their own list.
+
+    A gas meter may count in a volume or an energy unit; litres of water are
+    no gas unit.
+    """
+    data = prefs(
+        [device("sensor.boiler")],
+        energy_sources=[{"type": "gas", "stat_energy_from": "sensor.main_gas"}],
+        device_consumption_gas=[
+            device("sensor.stove", "sensor.house_gas"),
+            device("sensor.boiler"),
+            device("sensor.main_gas"),
+            device("sensor.heater_kwh"),
+            device("sensor.litres"),
+        ],
+    )
+    issues = validate(
+        data,
+        stat_units={
+            "sensor.boiler": "m³",
+            "sensor.stove": "m³",
+            "sensor.main_gas": "m³",
+            "sensor.heater_kwh": "kWh",
+            "sensor.litres": "L",
+        },
+        units=UNITS,
+    )
+    assert [(i.code.value, i.stat, i.kind) for i in issues] == [
+        ("not_energy_unit", "sensor.boiler", DeviceKind.ELECTRICITY),
+        ("missing_parent", "sensor.stove", DeviceKind.GAS),
+        ("source_and_device", "sensor.main_gas", DeviceKind.GAS),
+        ("not_gas_unit", "sensor.litres", DeviceKind.GAS),
+    ]
+    assert issues[-1].as_dict()["kind"] == "gas"
+
+
 def test_validate_units_only_for_given_lists() -> None:
     data = prefs([device("sensor.a")], device_consumption_water=[device("sensor.w")])
     issues = validate(
@@ -488,6 +531,53 @@ def test_apply_water_changes() -> None:
     with pytest.raises(ChangeError) as err:
         apply_changes(old, [{"type": "remove", "stat": "sensor.main", "kind": "water"}])
     assert err.value.code == "unknown_device"
+
+
+def test_apply_gas_changes() -> None:
+    """Device changes with `kind: gas` go to the gas list only."""
+    old = prefs(
+        device_consumption_gas=[
+            device("sensor.house_gas", name="House"),
+            device("sensor.stove", "sensor.house_gas", future_field=1),
+        ]
+    )
+    new = apply_changes(
+        old,
+        [
+            {
+                "type": "add",
+                "stat": "sensor.boiler",
+                "parent": "sensor.house_gas",
+                "kind": "gas",
+            },
+            {
+                "type": "rename",
+                "stat": "sensor.house_gas",
+                "name": "Main",
+                "kind": "gas",
+            },
+            {"type": "move", "stat": "sensor.stove", "parent": None, "kind": "gas"},
+        ],
+    )
+    assert new["device_consumption_gas"] == [
+        device("sensor.house_gas", name="Main"),
+        device("sensor.stove", future_field=1),
+        device("sensor.boiler", "sensor.house_gas"),
+    ]
+    assert new["device_consumption"] == deep_devices()
+    assert new["device_consumption_water"] == []
+    with pytest.raises(ChangeError) as err:
+        apply_changes(old, [{"type": "remove", "stat": "sensor.main", "kind": "gas"}])
+    assert err.value.code == "unknown_device"
+
+
+def test_apply_creates_gas_list() -> None:
+    new = apply_changes(
+        {"energy_sources": []},
+        [{"type": "add", "stat": "sensor.g", "kind": "gas"}],
+    )
+    assert new["device_consumption_gas"] == [{"stat_consumption": "sensor.g"}]
+    assert "device_consumption_water" not in new
 
 
 def test_apply_creates_water_list() -> None:
@@ -1402,6 +1492,89 @@ def test_home_consumption() -> None:
     assert home_consumption(measured, {"sensor.main_meter": 0.0}) == (0.0, "measured")
 
 
+# A battery measured per direction (Home Assistant 2026.12): one meter per
+# flow from the battery's point of view, and a power sensor for each.
+DIRECTION_BATTERY: dict[str, Any] = {
+    "type": "battery",
+    "stat_energy_from_grid": "sensor.bat_from_grid",
+    "stat_energy_from_solar": "sensor.bat_from_solar",
+    "stat_energy_to_home": "sensor.bat_to_home",
+    "stat_energy_to_grid": "sensor.bat_to_grid",
+    "power_config": {
+        "stat_rate_from_grid": "sensor.bat_from_grid_power",
+        "stat_rate_to_home": "sensor.bat_to_home_power",
+    },
+    "entity_capacity": "sensor.bat_capacity",
+}
+
+
+def test_battery_per_direction_roles() -> None:
+    """Each direction meter is a role of the battery; HA's order, no others."""
+    assert source_roles([DIRECTION_BATTERY]) == [
+        ("from_grid", "sensor.bat_from_grid"),
+        ("from_solar", "sensor.bat_from_solar"),
+        ("to_home", "sensor.bat_to_home"),
+        ("to_grid", "sensor.bat_to_grid"),
+    ]
+    assert source_energy_stats([DIRECTION_BATTERY]) == {
+        "sensor.bat_from_grid",
+        "sensor.bat_from_solar",
+        "sensor.bat_to_home",
+        "sensor.bat_to_grid",
+    }
+    assert power_stats(DIRECTION_BATTERY) == [
+        "sensor.bat_from_grid_power",
+        "sensor.bat_to_home_power",
+    ]
+
+
+def test_home_consumption_with_a_battery_per_direction() -> None:
+    """Charging counts like charge (minus), discharging like discharge (plus)."""
+    sources = [
+        {
+            "type": "grid",
+            "stat_energy_from": "sensor.imp",
+            "stat_energy_to": "sensor.exp",
+        },
+        {"type": "solar", "stat_energy_from": "sensor.pv"},
+        DIRECTION_BATTERY,
+    ]
+    energy = {
+        "sensor.imp": 10.0,
+        "sensor.exp": 2.0,
+        "sensor.pv": 5.0,
+        "sensor.bat_from_grid": 1.0,
+        "sensor.bat_from_solar": 2.0,
+        "sensor.bat_to_home": 3.0,
+        "sensor.bat_to_grid": 0.5,
+    }
+    assert home_consumption(sources, energy) == (13.5, "calculated")
+
+
+def test_battery_per_direction_is_read_only() -> None:
+    """Its meters are no device and cannot be removed or given a power sensor."""
+    data = prefs(
+        [device("sensor.bat_to_home")],
+        energy_sources=[deepcopy(DIRECTION_BATTERY)],
+    )
+    assert codes(validate(data)) == [("source_and_device", "sensor.bat_to_home")]
+    for change in (
+        {"type": "unassign_source", "stat": "sensor.bat_to_home"},
+        {
+            "type": "set_source_rate",
+            "stat": "sensor.bat_to_home",
+            "role": "discharge",
+            "power_config": {"stat_rate": "sensor.x"},
+        },
+    ):
+        with pytest.raises(ChangeError) as err:
+            apply_changes(data, [change])
+        assert err.value.code == "unknown_source"
+    # Other changes leave the battery exactly as it is.
+    new = apply_changes(data, [{"type": "add", "stat": "sensor.fridge"}])
+    assert new["energy_sources"] == [DIRECTION_BATTERY]
+
+
 def test_home_untracked_and_plausibility() -> None:
     roots = build_tree(
         [device("sensor.a"), device("sensor.b"), device("sensor.c", "sensor.a")]
@@ -1977,6 +2150,37 @@ def test_ambiguous_devices_share_a_label_within_one_list() -> None:
     # A user-set name counts towards a collision, but never gives way.
     assert ambiguous_devices(devices[2:4] + devices[:1], labels) == {"sensor.ch1"}
     assert ambiguous_devices(devices[3:], labels) == set()
+
+
+def test_ambiguous_devices_only_when_the_entity_part_tells_them_apart() -> None:
+    """Like HA 2026.12 (frontend #56192), given the labels with entity part.
+
+    Separate devices that only share a name keep their label when their
+    entity names match too; one with several meters, or a custom name taking
+    the same label, still adds the entity part.
+    """
+    labels = {
+        "sensor.hall": "Ceiling light",
+        "sensor.stairs": "Ceiling light",
+        "sensor.hall_total": "Ceiling light",
+    }
+    full = {
+        "sensor.hall": "Ceiling light Energy",
+        "sensor.stairs": "Ceiling light Energy",
+        "sensor.hall_total": "Ceiling light Total energy",
+    }
+    two = [{"stat_consumption": "sensor.hall"}, {"stat_consumption": "sensor.stairs"}]
+    assert ambiguous_devices(two, labels, full) == set()
+    # Without the labels with entity part: the rule of 2026.11.2.
+    assert ambiguous_devices(two, labels) == {"sensor.hall", "sensor.stairs"}
+    three = [*two, {"stat_consumption": "sensor.hall_total"}]
+    assert ambiguous_devices(three, labels, full) == {
+        "sensor.hall",
+        "sensor.stairs",
+        "sensor.hall_total",
+    }
+    named = [*two, {"stat_consumption": "sensor.hall_total", "name": "Ceiling light"}]
+    assert ambiguous_devices(named, labels, full) == {"sensor.hall", "sensor.stairs"}
 
 
 def test_set_rate_sets_and_clears() -> None:

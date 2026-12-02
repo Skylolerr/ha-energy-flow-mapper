@@ -26,8 +26,9 @@ from .hierarchy import (
     prefs_hash,
 )
 
-# The kinds that can have groups (gas has no devices).
-GROUP_KINDS = (DeviceKind.ELECTRICITY, DeviceKind.WATER)
+# The kinds that can have groups. Gas devices (and so gas groups) exist from
+# Home Assistant 2026.12 on; before, the gas list stays empty.
+GROUP_KINDS = (DeviceKind.ELECTRICITY, DeviceKind.WATER, DeviceKind.GAS)
 
 
 class Group(TypedDict):

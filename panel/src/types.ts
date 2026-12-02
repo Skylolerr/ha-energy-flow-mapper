@@ -41,13 +41,16 @@ export interface HomeAssistant {
   loadBackendTranslation?(category: string, integration?: string): Promise<unknown>;
 }
 
-/** The device lists of the energy dashboard, one tab each. */
-export type DeviceKind = "electricity" | "water";
+/**
+ * The device lists of the energy dashboard, one tab each. Gas devices exist
+ * from Home Assistant 2026.12 on (`Snapshot.gas_devices_supported`).
+ */
+export type DeviceKind = "electricity" | "water" | "gas";
 
-/** The tabs: the device lists, and gas, which has only sources (HA has no gas devices). */
-export type Tab = DeviceKind | "gas";
+/** The tabs: one per device list; before HA 2026.12 the gas tab has only sources. */
+export type Tab = DeviceKind;
 
-/** An entry of `device_consumption(_water)`; unknown fields are kept as they are. */
+/** An entry of `device_consumption(_water, _gas)`; unknown fields are kept as they are. */
 export interface Device {
   stat_consumption: string;
   stat_rate?: string;
@@ -85,6 +88,8 @@ export interface Prefs {
   energy_sources: Source[];
   device_consumption: Device[];
   device_consumption_water: Device[];
+  /** Gas devices (Home Assistant 2026.12 and newer; missing before). */
+  device_consumption_gas?: Device[];
 }
 
 /** Metadata of a statistic, from `energy_flow_mapper/get`. */
@@ -134,6 +139,7 @@ export type IssueCode =
   | "statistic_missing"
   | "not_energy_unit"
   | "not_water_unit"
+  | "not_gas_unit"
   | "children_exceed_parent"
   | "devices_exceed_home"
   | "counted_twice";
@@ -280,6 +286,15 @@ export interface Snapshot {
   power_candidates: StatInfo[];
   /** Flow sensors without a water meter. */
   flow_candidates?: StatInfo[];
+  /** Flow sensors without a gas meter (no gallons). */
+  gas_flow_candidates?: StatInfo[];
+  /** Whether Home Assistant has gas devices (2026.12 and newer). */
+  gas_devices_supported?: boolean;
+  /**
+   * Whether Home Assistant adds the entity part to devices with the same name
+   * only where it tells them apart (2026.12 and newer, `ambiguousDevices`).
+   */
+  entity_part_when_distinct?: boolean;
   issues: Issue[];
   /** Whether Home Assistant knows the home meter (2026.11 and newer). */
   home_supported?: boolean;
@@ -455,7 +470,10 @@ export type Period = "now" | "today" | "week" | "month";
 /** How the diagram runs: top-down (horizontal) or left to right (vertical). */
 export type Orientation = "horizontal" | "vertical";
 
-/** Result of `energy_flow_mapper/energy`; values in kWh, water in `water_unit`. */
+/**
+ * Result of `energy_flow_mapper/energy`; values in kWh, water in
+ * `water_unit`, gas meters with a volume unit in `gas_unit`.
+ */
 export interface EnergyResult {
   period: Exclude<Period, "now">;
   start: string;
@@ -463,7 +481,7 @@ export interface EnergyResult {
   energy: Record<string, number | null>;
   /** "L" or "gal". */
   water_unit: string;
-  /** "m³" or "ft³": gas meters with a volume unit; gas in an energy unit is in kWh. */
+  /** "m³" or "ft³": gas meters (sources and devices) with a volume unit; gas in an energy unit is in kWh. */
   gas_unit?: string;
   untracked: Record<string, number | null>;
   issues: Issue[];

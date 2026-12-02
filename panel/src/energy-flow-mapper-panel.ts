@@ -9,6 +9,7 @@ import {
   displayName,
   ambiguousDevices,
   homeNow,
+  isBatteryDirection,
   sourceNow,
   powerStats,
   replaceChanges,
@@ -19,6 +20,7 @@ import {
   type SourceRole,
   subtree,
   tabKind,
+  kindField,
   type TreeNode,
   untracked,
   untrackedMissing,
@@ -68,11 +70,14 @@ import {
   formatDateTime,
   formatEnergy,
   formatFlow,
+  formatGas,
+  formatGasFlow,
   formatNumber,
   formatPower,
   formatVolume,
   haIssueText,
   hasKey,
+  isEnergyUnit,
   localize,
   type StringKey,
 } from "./localize";
@@ -325,8 +330,6 @@ function emptySumCheck(): SumCheck {
 const SOURCE_TARGET = "src:";
 /** Colour of groups: their dashed blocks and frames. */
 const GROUP_COLOR = "var(--accent-color, #ff9800)";
-/** Energy units of a gas meter measured by energy; its period value comes in kWh. */
-const ENERGY_UNITS = ["mWh", "Wh", "kWh", "MWh", "GWh", "TWh", "J", "kJ", "MJ", "GJ", "cal", "kcal", "Mcal", "Gcal"];
 
 /** The assign role of a source block role, if sensors can be dropped on it. */
 export function assignRole(role: string | undefined): AssignRole | null {
@@ -847,8 +850,8 @@ export class EnergyFlowMapperPanel extends LitElement {
   }
 
   /**
-   * Values shown in the diagram: power in W (water: flow in L/min), or for a
-   * period energy in kWh (water in the unit of the energy result).
+   * Values shown in the diagram: power in W (water, gas: flow in L/min), or
+   * for a period energy in kWh (water and gas in the units of the energy result).
    */
   _values(devices: Device[]): Map<string, number | null> {
     if (this._period === "now") {
@@ -863,12 +866,37 @@ export class EnergyFlowMapperPanel extends LitElement {
     return this._energy?.water_unit ?? (this.hass?.config?.unit_system?.volume === "gal" ? "gal" : "L");
   }
 
-  /** Format a value of `_values` for the current period and tab. */
-  _formatValue(value: number): string {
-    if (tabKind(this._tab) === "water") {
+  /** "m³" or "ft³": how gas volumes (and gas flow, per hour) are shown. */
+  _gasUnit(): string {
+    const unit = this._energy?.gas_unit;
+    return unit && !isEnergyUnit(unit) ? unit : this.hass?.config?.unit_system?.volume === "gal" ? "ft³" : "m³";
+  }
+
+  /**
+   * Whether gas of a period is shown in kWh: the meter `stat` is measured by
+   * energy; without a meter (a group, Home), when every gas device is.
+   */
+  private _gasByEnergy(stat?: string): boolean {
+    const unit = stat === undefined ? undefined : this._info(stat)?.unit;
+    if (unit) {
+      return isEnergyUnit(unit);
+    }
+    const devices = this.draftOf("gas");
+    return devices.length > 0 && devices.every((d) => isEnergyUnit(this._info(d.stat_consumption)?.unit));
+  }
+
+  /** Format a value of `_values` for the current period and tab; `stat` is the meter it belongs to. */
+  _formatValue(value: number, stat?: string): string {
+    const kind = this._deviceKind();
+    if (kind === "water") {
       return this._period === "now"
         ? formatFlow(this.hass, value, this._waterUnit())
         : formatVolume(this.hass, value, this._waterUnit());
+    }
+    if (kind === "gas") {
+      return this._period === "now"
+        ? formatGasFlow(this.hass, value, this._gasUnit())
+        : formatGas(this.hass, value, this._gasByEnergy(stat), this._gasUnit());
     }
     return this._period === "now" ? formatPower(this.hass, value) : formatEnergy(this.hass, value);
   }
@@ -884,7 +912,11 @@ export class EnergyFlowMapperPanel extends LitElement {
       return memo.value;
     }
     const prefs = this._snapshot?.prefs;
-    const devices = kind === "water" ? prefs?.device_consumption_water : prefs?.device_consumption;
+    const devices = {
+      electricity: prefs?.device_consumption,
+      water: prefs?.device_consumption_water,
+      gas: prefs?.device_consumption_gas,
+    }[kind];
     const value = applyAllChanges(
       devices ?? [],
       this._snapshot?.groups?.[kind] ?? [],
@@ -906,24 +938,57 @@ export class EnergyFlowMapperPanel extends LitElement {
     return this._draftState(kind).groups;
   }
 
-  /** The groups of the current tab with the draft applied; gas has none. */
+  /** The groups of the current tab with the draft applied; none on a gas tab without devices. */
   get _groups(): Group[] {
-    return this._tab === "gas" ? [] : this.groupsOf(this._tab);
+    return this._hasDevices() ? this.groupsOf(this._tab) : [];
   }
 
-  /** The device list of the current tab with the draft applied; gas has none. */
+  /** The device list of the current tab with the draft applied; none on a gas tab without devices. */
   get draft(): Device[] {
-    return this._tab === "gas" ? [] : this.draftOf(this._tab);
+    return this._hasDevices() ? this.draftOf(this._tab) : [];
   }
 
-  /** The device list of the current tab (electricity on the gas tab, which has none). */
+  /** Whether Home Assistant has gas devices (2026.12 and newer). */
+  private _gasDevices(): boolean {
+    return this._snapshot?.gas_devices_supported === true;
+  }
+
+  /** Whether a tab has devices: gas only where Home Assistant has gas devices. */
+  private _hasDevices(tab: Tab = this._tab): boolean {
+    return tab !== "gas" || this._gasDevices();
+  }
+
+  /** The device list of the current tab (electricity on a gas tab without devices, which shows none). */
   private _deviceKind(): DeviceKind {
-    return tabKind(this._tab);
+    return tabKind(this._tab, this._gasDevices());
   }
 
-  /** Device changes of the water tab name their list. */
+  /** Device changes of the water and gas tabs name their list. */
   private _kind(): { kind?: DeviceKind } {
-    return tabKind(this._tab) === "water" ? { kind: "water" } : {};
+    return kindField(this._deviceKind());
+  }
+
+  /** The devices of every list, the current tab's first (for names). */
+  private _allDevices(): Device[] {
+    const kind = this._deviceKind();
+    const others = (["electricity", "water", "gas"] as const).filter((k) => k !== kind);
+    return [kind, ...others].flatMap((k) => this.draftOf(k));
+  }
+
+  /** «Energy», «Water» or «Gas»: the suffix of a new meter's name in the current tab. */
+  private _meterSuffix(): string {
+    const kind = this._deviceKind();
+    return this._t(kind === "water" ? "water_suffix" : kind === "gas" ? "gas_suffix" : "energy_suffix");
+  }
+
+  /**
+   * Flow sensors without a meter of the current tab's kind: gas devices have
+   * their own list (no gallons); a gas tab without devices keeps the water
+   * list for its gas meter's flow sensor, as before.
+   */
+  private _flowCandidates(): StatInfo[] {
+    const snapshot = this._snapshot;
+    return (this._deviceKind() === "gas" ? snapshot?.gas_flow_candidates : snapshot?.flow_candidates) ?? [];
   }
 
   /** Free meters of a tab, as the backend found them. */
@@ -1003,7 +1068,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     devices: Device[],
     values?: Map<string, number | null>,
   ): { value: string; text: string; title: string | null; hint: string | null } {
-    const valueText = value == null ? this._t("none") : this._formatValue(value);
+    const valueText = value == null ? this._t("none") : this._formatValue(value, stat === HOME_ID ? undefined : stat);
     const hint = value == null ? null : this._missingText(this._missingFor(stat, devices, values), devices);
     return {
       value: valueText,
@@ -1033,17 +1098,13 @@ export class EnergyFlowMapperPanel extends LitElement {
       this._snapshot?.stats[stat] ??
       this._allCandidates().find((c) => c.stat === stat) ??
       this._snapshot?.power_candidates?.find((c) => c.stat === stat) ??
-      this._snapshot?.flow_candidates?.find((c) => c.stat === stat)
+      this._snapshot?.flow_candidates?.find((c) => c.stat === stat) ??
+      this._snapshot?.gas_flow_candidates?.find((c) => c.stat === stat)
     );
   }
 
-  /** Display name; devices of the current tab come first, then the other tab. */
-  private _name(
-    stat: string,
-    devices: Device[] = tabKind(this._tab) === "water"
-      ? [...this.draftOf("water"), ...this.draftOf("electricity")]
-      : [...this.draftOf("electricity"), ...this.draftOf("water")],
-  ): string {
+  /** Display name; devices of the current tab come first, then the other tabs. */
+  private _name(stat: string, devices: Device[] = this._allDevices()): string {
     const candidates = this._allCandidates();
     const stats = {
       ...this._snapshot?.stats,
@@ -1057,9 +1118,11 @@ export class EnergyFlowMapperPanel extends LitElement {
    * its own, as in Home Assistant); they are named with the entity part.
    */
   private _ambiguous(stats: Record<string, StatInfo | undefined>): Set<string> {
-    const electricity = ambiguousDevices(this.draftOf("electricity"), stats);
-    const water = ambiguousDevices(this.draftOf("water"), stats);
-    return new Set([...electricity, ...water]);
+    const distinct = this._snapshot?.entity_part_when_distinct === true;
+    const electricity = ambiguousDevices(this.draftOf("electricity"), stats, distinct);
+    const water = ambiguousDevices(this.draftOf("water"), stats, distinct);
+    const gas = ambiguousDevices(this.draftOf("gas"), stats, distinct);
+    return new Set([...electricity, ...water, ...gas]);
   }
 
   private _issues(): Issue[] {
@@ -1862,9 +1925,9 @@ export class EnergyFlowMapperPanel extends LitElement {
       return dragged.kind === "candidate";
     }
     if (dragged.kind === "candidate") {
-      // Gas has no devices: a free gas meter only goes onto a gas source. A
-      // group is no parent: free sensors go onto devices or Home.
-      return this._tab !== "gas" && !target.startsWith(GROUP_PREFIX);
+      // Gas before HA 2026.12 has no devices: a free gas meter only goes onto
+      // a gas source. A group is no parent: free sensors go onto devices or Home.
+      return this._hasDevices() && !target.startsWith(GROUP_PREFIX);
     }
     return this._dropPlan(dragged, target) !== null;
   }
@@ -2066,10 +2129,10 @@ export class EnergyFlowMapperPanel extends LitElement {
     this._change({ type: "assign_source", role, stat, ...(replaces && replace ? { replace } : {}) });
   }
 
-  /** Statistics used by the draft's devices (both tabs) and sources, with their power sensors. */
+  /** Statistics used by the draft's devices (every tab) and sources, with their power sensors. */
   private _usedInDraft(): Set<string> {
     const used = new Set<string>();
-    for (const device of [...this.draftOf("electricity"), ...this.draftOf("water")]) {
+    for (const device of [...this.draftOf("electricity"), ...this.draftOf("water"), ...this.draftOf("gas")]) {
       used.add(device.stat_consumption);
       if (device.stat_rate) {
         used.add(device.stat_rate);
@@ -2086,19 +2149,23 @@ export class EnergyFlowMapperPanel extends LitElement {
     return used;
   }
 
-  /** Power (water tab: flow) sensors without meter that the draft does not use yet. */
+  /**
+   * Power (water and gas tab: flow) sensors without meter that the draft does
+   * not use yet; none on a gas tab without devices.
+   */
   _freePowerSensors(): StatInfo[] {
     const used = this._usedInDraft();
-    const sensors =
-      this._tab === "gas"
-        ? []
-        : ((tabKind(this._tab) === "water" ? this._snapshot?.flow_candidates : this._snapshot?.power_candidates) ?? []);
+    const sensors = !this._hasDevices()
+      ? []
+      : this._tab === "electricity"
+        ? (this._snapshot?.power_candidates ?? [])
+        : this._flowCandidates();
     return sensors.filter((c) => !used.has(c.stat));
   }
 
   /** Name of the meter helper for a power or flow sensor. */
   private _meterName(stat: string): string {
-    return `${this._info(stat)?.name || stat} ${this._t(tabKind(this._tab) === "water" ? "water_suffix" : "energy_suffix")}`;
+    return `${this._info(stat)?.name || stat} ${this._meterSuffix()}`;
   }
 
   async _createMeter(stat: string): Promise<void> {
@@ -2107,6 +2174,8 @@ export class EnergyFlowMapperPanel extends LitElement {
     }
     const name = this._meterName(stat);
     const tab = this._tab;
+    // A flow sensor may measure water or gas: the tab tells which meter it becomes.
+    const deviceKind = this._deviceKind();
     // Only this meter's dialog closes, not one opened while it was created.
     const closeOwn = () => {
       if (this._dialog?.kind === "integral" && this._dialog.stat === stat) {
@@ -2119,6 +2188,7 @@ export class EnergyFlowMapperPanel extends LitElement {
         type: `${DOMAIN}/create_integral`,
         power_entity_id: stat,
         name,
+        ...kindField(deviceKind),
       });
       closeOwn();
       await this._load();
@@ -2127,7 +2197,7 @@ export class EnergyFlowMapperPanel extends LitElement {
         stat: result.entity_id,
         parent: null,
         stat_rate: result.stat_rate,
-        ...(result.kind === "water" ? { kind: "water" as const } : {}),
+        ...kindField(result.kind ?? deviceKind),
       });
       if (this._tab === tab) {
         this._selected = result.entity_id;
@@ -2191,11 +2261,13 @@ export class EnergyFlowMapperPanel extends LitElement {
       return { type: "set_rate", stat: target.stat, stat_rate: first, ...this._kind() };
     }
     const role = target.role;
-    if (role === "consumption") {
+    // A battery measured per direction is changed in HA's settings only.
+    if (role === "consumption" || isBatteryDirection(role)) {
       return null;
     }
+    const editable = role as Exclude<SourceRole, "consumption" | "from_grid" | "from_solar" | "to_home" | "to_grid">;
     if (!POWER_CONFIG_ROLES.has(role)) {
-      return { type: "set_source_rate", stat: target.stat, role, stat_rate: first };
+      return { type: "set_source_rate", stat: target.stat, role: editable, stat_rate: first };
     }
     const second = variant === "two" ? dialog.second || null : null;
     if (variant === "two" && (first === null) !== (second === null)) {
@@ -2209,7 +2281,7 @@ export class EnergyFlowMapperPanel extends LitElement {
           : variant === "inverted"
             ? { stat_rate_inverted: first }
             : { stat_rate: first };
-    return { type: "set_source_rate", stat: target.stat, role, power_config };
+    return { type: "set_source_rate", stat: target.stat, role: editable, power_config };
   }
 
   /**
@@ -2225,7 +2297,7 @@ export class EnergyFlowMapperPanel extends LitElement {
         .filter(([id, state]) => id.startsWith("sensor.") && state?.attributes?.device_class === deviceClass)
         .map(([id]) => id),
     );
-    for (const candidate of (flow ? this._snapshot?.flow_candidates : this._snapshot?.power_candidates) ?? []) {
+    for (const candidate of flow ? this._flowCandidates() : (this._snapshot?.power_candidates ?? [])) {
       ids.add(candidate.stat);
     }
     // Saved meters, else the candidates: a meter added in the draft has its device too.
@@ -2243,9 +2315,11 @@ export class EnergyFlowMapperPanel extends LitElement {
 
   /** The name of a sensor: its friendly name, the backend's name, or its entity id. */
   private _sensorName(entityId: string): string {
-    const known = [...(this._snapshot?.power_candidates ?? []), ...(this._snapshot?.flow_candidates ?? [])].find(
-      (c) => c.stat === entityId,
-    );
+    const known = [
+      ...(this._snapshot?.power_candidates ?? []),
+      ...(this._snapshot?.flow_candidates ?? []),
+      ...(this._snapshot?.gas_flow_candidates ?? []),
+    ].find((c) => c.stat === entityId);
     return (
       String(this.hass?.states[entityId]?.attributes.friendly_name ?? "") ||
       known?.name ||
@@ -2273,7 +2347,7 @@ export class EnergyFlowMapperPanel extends LitElement {
   /**
    * Show the sum dialog `dialog`. Until the user types a name, the name
    * follows the members: the user-set name of the device the sum replaces,
-   * else «<group or device> Energy» (water: «… Water»).
+   * else «<group or device> Energy» (water: «… Water», gas: «… Gas»).
    */
   private _setSum(changed: SumDialog): void {
     const dialog = { ...changed };
@@ -2289,8 +2363,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       dialog.group !== null
         ? (this._groups.find((g) => g.id === dialog.group)?.name ?? "")
         : this._name(dialog.origin ?? "", this.draft);
-    this._renameValue =
-      own || `${base} ${this._t(tabKind(this._tab) === "water" ? "water_suffix" : "energy_suffix")}`;
+    this._renameValue = own || `${base} ${this._meterSuffix()}`;
   }
 
   /** The sensors of a sum: every device of the group (fixed), then the added ones. */
@@ -2325,7 +2398,8 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (state === undefined) {
       return this._t("sum_reason_unavailable");
     }
-    const expected = tabKind(this._tab) === "water" ? "water" : "energy";
+    const kind = this._deviceKind();
+    const expected = kind === "electricity" ? "energy" : kind;
     if ((state.attributes.device_class ?? info?.device_class) !== expected) {
       return this._t("sum_reason_device_class", { device_class: expected });
     }
@@ -2565,12 +2639,12 @@ export class EnergyFlowMapperPanel extends LitElement {
     );
   }
 
-  /** «Kitchen Power» for the meter «Kitchen Energy» (water: «… Flow»). */
+  /** «Kitchen Power» for the meter «Kitchen Energy» (water, gas: «… Flow»). */
   private _sumRateName(name: string): string {
-    const water = tabKind(this._tab) === "water";
-    const suffix = ` ${this._t(water ? "water_suffix" : "energy_suffix")}`;
+    const flow = this._deviceKind() !== "electricity";
+    const suffix = ` ${this._meterSuffix()}`;
     const base = name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
-    return `${base} ${this._t(water ? "flow_suffix" : "power_suffix")}`;
+    return `${base} ${this._t(flow ? "flow_suffix" : "power_suffix")}`;
   }
 
   /**
@@ -2714,7 +2788,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     groupMoves: Change[] = [],
     deviceKind: DeviceKind = this._deviceKind(),
   ): Change[] {
-    const kind = deviceKind === "water" ? { kind: "water" as const } : {};
+    const kind = kindField(deviceKind);
     const changes = replaceChanges(this.draftOf(deviceKind), groupOf, oldStat, newStat, { kind: deviceKind, newRate });
     if (changes.length === 0) {
       return [];
@@ -3010,7 +3084,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       values,
       rest,
       this._collapsed,
-      tabKind(this._tab) === "water"
+      this._tab === "water"
         ? WATER_PLACEHOLDER_ROLES
         : this._tab === "gas"
           ? GAS_PLACEHOLDER_ROLES
@@ -3156,7 +3230,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       return {
         block,
         title: this._name(stat, devices),
-        sub: value === null ? null : this._formatValue(value),
+        sub: value === null ? null : this._formatValue(value, stat),
         area: this._info(stat)?.area_name ?? null,
         color: this._cssColor("var(--primary-color, #03a9f4)"),
         warn,
@@ -3572,7 +3646,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     return html`
       <section class="card diagram-card">
         <div class="card-header">
-          <h2>${this._t(this._tab === "electricity" ? "diagram" : `diagram_${this._tab}`)}</h2>
+          <h2>${this._t(this._diagramTitle())}</h2>
           <div class="periods" role="group" aria-label=${this._t("period_label")}>
             ${(["now", "today", "week", "month"] as const).map(
               (period) => html`<button
@@ -3622,7 +3696,7 @@ export class EnergyFlowMapperPanel extends LitElement {
                   ${icon("lightbulb")} ${this._t("suggestion_apply_all")}
                 </button>`
               : nothing}
-            ${this._tab !== "gas"
+            ${this._hasDevices()
               ? html`<button
                   class="select-mode ${this._selectMode ? "active" : ""}"
                   aria-pressed=${String(this._selectMode)}
@@ -3642,7 +3716,7 @@ export class EnergyFlowMapperPanel extends LitElement {
                   ${this._t("coverage_toggle")}
                 </button>`
               : nothing}
-            ${this._tab !== "gas"
+            ${this._hasDevices()
               ? html`<button
                   class="types-toggle ${this._typeMarks ? "active" : ""}"
                   aria-pressed=${String(this._typeMarks)}
@@ -4022,7 +4096,7 @@ export class EnergyFlowMapperPanel extends LitElement {
           ? sourceNow(this.hass, block.source, role as SourceRole)
           : null
         : (this._energy?.energy[block.stat] ?? null);
-    return value === null ? null : this._formatValue(value);
+    return value === null ? null : this._formatValue(value, block.stat);
   }
 
   /**
@@ -4044,9 +4118,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       return null;
     }
     const unit = this._info(stat)?.unit;
-    return unit && ENERGY_UNITS.includes(unit)
-      ? formatEnergy(this.hass, value)
-      : formatVolume(this.hass, value, this._energy?.gas_unit ?? "m³");
+    return formatGas(this.hass, value, isEnergyUnit(unit), this._gasUnit());
   }
 
   private _renderDeviceBlock(block: Block, devices: Device[]): TemplateResult {
@@ -4061,7 +4133,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     const device = devices.find((d) => d.stat_consumption === stat);
     const value = device ? (this._values([device]).get(stat) ?? null) : null;
     const info = this._info(stat);
-    const sub = [value === null ? null : this._formatValue(value), info?.area_name]
+    const sub = [value === null ? null : this._formatValue(value, stat), info?.area_name]
       .filter(Boolean)
       .join(" · ");
     const collapsed = this._collapsed.has(stat);
@@ -4484,7 +4556,7 @@ export class EnergyFlowMapperPanel extends LitElement {
             ? html`<span class="badge" title=${this._badgeTitle(node.stat, issues)}>!</span>`
             : nothing}
           ${this._renderHintMark(this._hintsFor(node.stat))}
-          <span class="node-power">${watts === null ? nothing : this._formatValue(watts)}</span>
+          <span class="node-power">${watts === null ? nothing : this._formatValue(watts, node.stat)}</span>
           <button
             class="icon"
             aria-label=${this._t("actions", { name })}
@@ -4678,7 +4750,7 @@ export class EnergyFlowMapperPanel extends LitElement {
         >
       </div>
       <button
-        @click=${() => (this._tab === "gas" ? this._assign("gas", c.stat) : (this._dialog = { kind: "add", stat: c.stat }))}
+        @click=${() => (this._hasDevices() ? (this._dialog = { kind: "add", stat: c.stat }) : this._assign("gas", c.stat))}
       >
         ${this._t("add")}
       </button>
@@ -4690,9 +4762,10 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (sensors.length === 0) {
       return nothing;
     }
-    const water = tabKind(this._tab) === "water";
-    return html`<h3>${this._t(water ? "flow_only" : "power_only")}</h3>
-      <p class="hint">${this._t(water ? "flow_only_hint" : "power_only_hint")}</p>
+    const kind = this._deviceKind();
+    const hint = kind === "water" ? "flow_only_hint" : kind === "gas" ? "flow_only_hint_gas" : "power_only_hint";
+    return html`<h3>${this._t(kind === "electricity" ? "power_only" : "flow_only")}</h3>
+      <p class="hint">${this._t(hint)}</p>
       <ul class="candidates power-only">
         ${sensors.map(
           (s) => html`<li data-stat=${s.stat}>
@@ -4719,14 +4792,18 @@ export class EnergyFlowMapperPanel extends LitElement {
       </section>`;
     }
     const info = this._info(stat);
-    const water = tabKind(this._tab) === "water";
-    const rate = this.hass ? rateValue(this.hass, device.stat_rate, this._deviceKind()) : null;
+    const kind = this._deviceKind();
+    const flow = kind !== "electricity";
+    const rate = this.hass ? rateValue(this.hass, device.stat_rate, kind) : null;
     const rateText =
       rate === null
         ? null
-        : water
+        : kind === "water"
           ? formatFlow(this.hass, rate, this._waterUnit())
-          : formatPower(this.hass, rate);
+          : kind === "gas"
+            ? formatGasFlow(this.hass, rate, this._gasUnit())
+            : formatPower(this.hass, rate);
+    const volumeKey = kind === "water" ? "detail_volume" : kind === "gas" ? "detail_volume_gas" : "detail_energy";
     const roots = buildTree(devices);
     const values = this._values(devices);
     const rest = untracked(roots, values).get(stat);
@@ -4740,11 +4817,11 @@ export class EnergyFlowMapperPanel extends LitElement {
         <div class="card-header"><h2>${this._name(stat, devices)}</h2></div>
         <dl>
           ${row("detail_statistic", stat)}
-          ${row(water ? "detail_flow_sensor" : "detail_power_sensor", device.stat_rate)}
+          ${row(flow ? "detail_flow_sensor" : "detail_power_sensor", device.stat_rate)}
           ${row("detail_device", info?.device_name)} ${row("detail_area", info?.area_name)}
-          ${row(water ? "detail_flow" : "detail_power", rateText)}
+          ${row(flow ? "detail_flow" : "detail_power", rateText)}
           ${energy !== undefined
-            ? row(water ? "detail_volume" : "detail_energy", energy === null ? null : this._formatValue(energy))
+            ? row(volumeKey, energy === null ? null : this._formatValue(energy, stat))
             : nothing}
           ${row("detail_type", info?.stat_type ? this._typeText(stat) : this._t("type_sensor"))}
           ${info?.created_helper ? row("detail_helper", this._t("created_by")) : nothing}
@@ -4987,10 +5064,14 @@ export class EnergyFlowMapperPanel extends LitElement {
       : issue.code;
   }
 
-  /** One line of a diff; water devices are marked as such. */
+  /** One line of a diff; water and gas devices are marked as such. */
   _diffText(entry: DiffEntry): string {
     const text = this._diffLine(entry);
-    return entry.kind === "water" ? this._t("diff_water", { text }) : text;
+    return entry.kind === "water"
+      ? this._t("diff_water", { text })
+      : entry.kind === "gas"
+        ? this._t("diff_gas", { text })
+        : text;
   }
 
   /** «Group “Kitchen” created (4 devices)» and the other group entries. */
@@ -5015,9 +5096,13 @@ export class EnergyFlowMapperPanel extends LitElement {
     }
     const kind = entry.kind ?? "electricity";
     const devices = this.draftOf(kind);
-    const saved = (kind === "water"
-      ? this._snapshot?.prefs.device_consumption_water
-      : this._snapshot?.prefs.device_consumption) ?? [];
+    const prefs = this._snapshot?.prefs;
+    const saved =
+      (kind === "water"
+        ? prefs?.device_consumption_water
+        : kind === "gas"
+          ? prefs?.device_consumption_gas
+          : prefs?.device_consumption) ?? [];
     const name = this._name(entry.stat, entry.kind ? devices : undefined);
     const to = entry.to ? this._name(entry.to, devices) : "";
     switch (entry.type) {
@@ -5048,7 +5133,8 @@ export class EnergyFlowMapperPanel extends LitElement {
           { name, role: this._roleLabel(entry.role) },
         );
       default:
-        return this._t(kind === "water" ? "diff_rate_water" : "diff_rate", { name });
+        // «Flow sensor of … changed» for water and gas.
+        return this._t(kind === "electricity" ? "diff_rate" : "diff_rate_water", { name });
     }
   }
 
@@ -5114,9 +5200,23 @@ export class EnergyFlowMapperPanel extends LitElement {
         : nothing}`;
   }
 
-  /** A text key with the tab's variant: `<key>_water`, `<key>_gas`, or `<key>` for electricity. */
+  /**
+   * A text key with the tab's variant: `<key>_water`, `<key>_gas`, or `<key>`
+   * for electricity; a gas tab without devices has its own free sensors hint.
+   */
   private _tabKey(key: "free_sensors_hint" | "no_candidates"): StringKey {
+    if (key === "free_sensors_hint" && !this._hasDevices()) {
+      return "free_sensors_hint_gas_sources";
+    }
     return this._tab === "electricity" ? key : `${key}_${this._tab}`;
+  }
+
+  /** The diagram's header: «Energy flow», «Water flow», «Gas flow» (gas without devices: «Gas meters»). */
+  private _diagramTitle(): StringKey {
+    if (this._tab === "electricity") {
+      return "diagram";
+    }
+    return this._tab === "gas" && this._hasDevices() ? "diagram_gas_flow" : `diagram_${this._tab}`;
   }
 
   /** Close the dialog and show the block of a problem in its tab. */
@@ -5208,7 +5308,8 @@ export class EnergyFlowMapperPanel extends LitElement {
     const failed = checked && all.some((stat) => check.failed.includes(stat));
     const periodic = checked ? this._sumPeriodic(all) : [];
     const unchecked = checked ? this._sumUnchecked(all) : [];
-    const water = tabKind(this._tab) === "water";
+    const kind = this._deviceKind();
+    const flow = kind !== "electricity";
     const update = (added: string[], picking: boolean) => this._setSum({ ...dialog, added, picking });
     const options = dialog.picking ? this._sumOptions(dialog) : [];
     // Every reason the dialog does not show elsewhere.
@@ -5354,15 +5455,21 @@ export class EnergyFlowMapperPanel extends LitElement {
             </p>
             ${rates.length
               ? html`<p class="hint">
-                  ${this._t(water ? "sum_rate_hint_water" : "sum_rate_hint", { helper: this._sumRateName(name) })}
+                  ${this._t(flow ? "sum_rate_hint_water" : "sum_rate_hint", { helper: this._sumRateName(name) })}
                 </p>`
               : blockedBySource
                 ? html`<p class="hint sum-rate-none">
-                    ${this._t(water ? "sum_rate_source_water" : "sum_rate_source_sign")}
+                    ${this._t(
+                      kind === "water"
+                        ? "sum_rate_source_water"
+                        : kind === "gas"
+                          ? "sum_rate_source_gas"
+                          : "sum_rate_source_sign",
+                    )}
                   </p>`
                 : missing.length
                   ? html`<p class="hint sum-rate-none">
-                      ${this._t(water ? "sum_rate_missing_water" : "sum_rate_missing", {
+                      ${this._t(flow ? "sum_rate_missing_water" : "sum_rate_missing", {
                         names: missing.map((stat) => this._name(stat)).join(", "),
                       })}
                     </p>`
@@ -5634,7 +5741,7 @@ export class EnergyFlowMapperPanel extends LitElement {
               ${this._t("rename")}
             </button>
             <button @click=${() => this._openPowerDialog({ kind: "device", stat: dialog.stat })}>
-              ${this._t(tabKind(this._tab) === "water" ? "flow_sensor" : "power_sensor")}
+              ${this._t(this._deviceKind() === "electricity" ? "power_sensor" : "flow_sensor")}
             </button>
             ${this._freeCandidates("").length
               ? html`<button @click=${() => (this._dialog = { kind: "replace", stat: dialog.stat })}>
@@ -5696,7 +5803,7 @@ export class EnergyFlowMapperPanel extends LitElement {
         return html`<h2>${this._t("add_title", { name })}</h2>
           ${candidate?.power
             ? html`<p class="hint">
-                ${this._t(tabKind(this._tab) === "water" ? "with_flow" : "with_power", { entity: candidate.power })}
+                ${this._t(this._deviceKind() === "electricity" ? "with_power" : "with_flow", { entity: candidate.power })}
               </p>`
             : nothing}
           ${this._targetList(targets, (parent) => {
@@ -5734,7 +5841,9 @@ export class EnergyFlowMapperPanel extends LitElement {
                             c.area_name,
                             c.device_name,
                             c.power
-                              ? this._t(tabKind(this._tab) === "water" ? "with_flow" : "with_power", { entity: c.power })
+                              ? this._t(this._deviceKind() === "electricity" ? "with_power" : "with_flow", {
+                                  entity: c.power,
+                                })
                               : null,
                           ]
                             .filter(Boolean)
@@ -5900,6 +6009,7 @@ export class EnergyFlowMapperPanel extends LitElement {
           ${dialog.stat ? this._renderHaIssues(dialog.stat) : nothing}
           ${dialog.stat ? this._renderHints(dialog.stat, dialog.role) : nothing}
           ${dialog.stat && assign && lastMeter ? html`<p class="hint">${this._t("source_last_meter")}</p>` : nothing}
+          ${isBatteryDirection(dialog.role) ? html`<p class="hint">${this._t("battery_direction_hint")}</p>` : nothing}
           <div class="dialog-actions column-actions">
             ${assign
               ? html`<button
@@ -5968,10 +6078,14 @@ export class EnergyFlowMapperPanel extends LitElement {
           </div>`;
       case "integral": {
         const name = this._info(dialog.stat)?.name || dialog.stat;
-        const water = tabKind(this._tab) === "water";
-        return html`<h2>${this._t(water ? "create_water_meter_title" : "create_meter_title", { name })}</h2>
+        const kind = this._deviceKind();
+        const title =
+          kind === "water" ? "create_water_meter_title" : kind === "gas" ? "create_gas_meter_title" : "create_meter_title";
+        const body =
+          kind === "water" ? "create_water_meter_text" : kind === "gas" ? "create_gas_meter_text" : "create_meter_text";
+        return html`<h2>${this._t(title, { name })}</h2>
           <p>
-            ${this._t(water ? "create_water_meter_text" : "create_meter_text", {
+            ${this._t(body, {
               helper: this._meterName(dialog.stat),
             })}
           </p>

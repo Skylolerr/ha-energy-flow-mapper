@@ -124,6 +124,9 @@
     "values_changed": {
       "message": "The values of the meters of {entity_id} have changed since the preview. Check the setup again, then create it."
     },
+    "gas_devices_not_supported": {
+      "message": "This Home Assistant release has no gas devices; they need 2026.12 or newer."
+    },
     "home_not_supported": {
       "message": "This Home Assistant release has no home meter; it needs 2026.11 or newer."
     },

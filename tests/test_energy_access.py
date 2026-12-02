@@ -34,11 +34,13 @@ async def test_get_prefs_is_a_deep_copy(hass: HomeAssistant) -> None:
 @pytest.mark.parametrize("energy_prefs", [None])
 async def test_get_prefs_never_set_up(hass: HomeAssistant) -> None:
     """An energy dashboard that was never set up is empty configuration."""
-    assert await energy_access.async_get_prefs(hass) == {
-        "energy_sources": [],
-        "device_consumption": [],
-        "device_consumption_water": [],
-    }
+    assert await energy_access.async_get_prefs(hass) == as_stored(
+        {
+            "energy_sources": [],
+            "device_consumption": [],
+            "device_consumption_water": [],
+        }
+    )
 
 
 @pytest.mark.parametrize(

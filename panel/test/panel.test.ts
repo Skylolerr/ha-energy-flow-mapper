@@ -1582,6 +1582,32 @@ describe("sources", () => {
     ]);
   });
 
+  it("shows a battery measured per direction, but only HA's settings change it", async () => {
+    const mock = mockHass();
+    const snap = snapshot();
+    snap.prefs.energy_sources = [
+      ...snap.prefs.energy_sources.filter((s) => s.type !== "battery"),
+      {
+        type: "battery",
+        stat_energy_from_grid: "sensor.bat_from_grid",
+        stat_energy_to_home: "sensor.bat_to_home",
+        power_config: { stat_rate_to_home: "sensor.bat_to_home_power" },
+      } as never,
+    ];
+    mock.responses["energy_flow_mapper/get"] = snap;
+    const el = await mount(mock);
+    expect(root(el).querySelector('.block.source[data-role="from_grid"]')).not.toBeNull();
+    root(el).querySelector<HTMLButtonElement>('.block.source[data-role="to_home"]')!.click();
+    await settle(el);
+    const dialog = root(el).querySelector("dialog")!;
+    expect(dialog.textContent).toContain("Battery discharge to home");
+    expect(dialog.textContent).toContain("measured per direction");
+    const labels = [...dialog.querySelectorAll("button")].map((b) => b.textContent!.trim());
+    expect(labels).not.toContain("Remove as source");
+    expect(labels.some((l) => l.includes("Power sensor"))).toBe(false);
+    expect(labels.some((l) => l.includes("Replace"))).toBe(false);
+  });
+
   it("replaces and removes a grid meter from the source dialog", async () => {
     const el = await mount(mockHass());
     root(el).querySelector<HTMLButtonElement>('.block.source[data-role="export"]')!.click();
@@ -2105,7 +2131,12 @@ describe("gas", () => {
   }
 
   it("has its own tab with the gas meters and free gas sensors", async () => {
-    const el = await mount(gasMock());
+    const mock = gasMock();
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    // Before Home Assistant 2026.12: no gas devices, even with gas flow sensors.
+    snap.gas_devices_supported = false;
+    snap.gas_flow_candidates = [info("sensor.heater_flow", "Heater flow", { unit: "m³/h" })];
+    const el = await mount(mock);
     expect(el.diagramLayout().blocks.some((b) => b.role === "gas")).toBe(false);
     root(el).querySelector<HTMLButtonElement>('.tabs button[data-tab="gas"]')!.click();
     await settle(el);
@@ -2117,6 +2148,14 @@ describe("gas", () => {
     expect(candidates).toEqual(["sensor.boiler_gas"]);
     // The gas flow now, read from the meter's flow sensor.
     expect(root(el).querySelector('.block.source[data-role="gas"]')!.textContent).toContain("0.42 m³/h");
+    expect(root(el).querySelector(".diagram-card h2")!.textContent).toBe("Gas meters");
+    expect(text(el)).toContain("Gas devices need Home Assistant 2026.12 or newer");
+    expect(text(el)).not.toContain("Flow only");
+    expect(text(el)).not.toContain("Heater flow");
+    expect(root(el).querySelector(".select-mode")).toBeNull();
+    expect(root(el).querySelector(".types-toggle")).toBeNull();
+    expect(el.draft).toEqual([]);
+    expect(el._groups).toEqual([]);
   });
 
   it("offers a gas placeholder without a gas meter", async () => {
@@ -2152,6 +2191,7 @@ describe("gas", () => {
 
     // A free gas meter goes onto a gas meter (replacing it), never below Home.
     el._dragged = { kind: "candidate", stat: "sensor.boiler_gas" };
+    expect((el._snapshot as Snapshot).gas_devices_supported).toBeUndefined();
     expect(el._canDrop("__home__")).toBe(false);
     const block = el.diagramLayout().blocks.find((b) => b.stat === "sensor.gas")!;
     el._drop(`src:gas:${block.id}`);
@@ -2195,6 +2235,18 @@ describe("gas", () => {
     expect(blocks[1]).toContain("41 kWh");
   });
 
+  it("offers the gas meter the flow sensors without a meter, as before", async () => {
+    const mock = gasMock();
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    // Older backends send no gas flow sensors (or an empty list) before 2026.12.
+    snap.flow_candidates = [info("sensor.tap_flow", "Tap flow", { unit: "L/min" })];
+    snap.gas_flow_candidates = [];
+    const el = await mount(mock);
+    el.setTab("gas");
+    await settle(el);
+    expect(el._powerOptions("sensor.gas").map((o) => o.entity_id)).toEqual(["sensor.tap_flow"]);
+  });
+
   it("puts Home Assistant's gas messages in the gas tab", async () => {
     const mock = gasMock();
     (mock.responses["energy_flow_mapper/get"] as Snapshot).ha_issues = [
@@ -2204,6 +2256,369 @@ describe("gas", () => {
     el.setTab("gas");
     await settle(el);
     expect(root(el).querySelector('.block.source[data-role="gas"] .badge')).not.toBeNull();
+  });
+});
+
+describe("gas devices (Home Assistant 2026.12)", () => {
+  const GAS = { unit: "m³", device_class: "gas" };
+
+  function gasMock(): Mock {
+    const mock = mockHass();
+    const snap = snapshot();
+    snap.gas_devices_supported = true;
+    snap.prefs.energy_sources.push({
+      type: "gas",
+      stat_energy_from: "sensor.gas_main",
+      stat_rate: "sensor.main_gas_flow",
+      number_energy_price: 1.2,
+    });
+    snap.prefs.device_consumption_gas = [
+      { stat_consumption: "sensor.boiler", stat_rate: "sensor.boiler_flow" },
+      { stat_consumption: "sensor.stove", stat_rate: "sensor.stove_flow", included_in_stat: "sensor.boiler" },
+    ];
+    snap.stats["sensor.gas_main"] = info("sensor.gas_main", "Gas main", GAS);
+    snap.stats["sensor.boiler"] = info("sensor.boiler", "Boiler", GAS);
+    snap.stats["sensor.stove"] = info("sensor.stove", "Stove", GAS);
+    snap.gas_candidates = [{ ...info("sensor.dryer_gas", "Dryer gas", GAS), power: "sensor.dryer_flow" }];
+    snap.gas_flow_candidates = [
+      info("sensor.heater_flow", "Heater flow", { unit: "m³/h", device_class: "volume_flow_rate" }),
+    ];
+    mock.responses["energy_flow_mapper/get"] = snap;
+    // 0.42 m³/h are 7 L/min; 2 L/min are 0.12 m³/h.
+    mock.hass.states["sensor.boiler_flow"] = entity("sensor.boiler_flow", "0.42", "m³/h");
+    mock.hass.states["sensor.stove_flow"] = entity("sensor.stove_flow", "2", "L/min");
+    mock.hass.states["sensor.main_gas_flow"] = entity("sensor.main_gas_flow", "0.5", "m³/h");
+    return mock;
+  }
+
+  async function gasTab(mock: Mock): Promise<EnergyFlowMapperPanel> {
+    const el = await mount(mock);
+    root(el).querySelector<HTMLButtonElement>('.tabs button[data-tab="gas"]')!.click();
+    await settle(el);
+    return el;
+  }
+
+  function dialogEl(el: EnergyFlowMapperPanel): HTMLDialogElement {
+    return root(el).querySelector("dialog")!;
+  }
+
+  function meter(entity_id: string, deviceClass = "gas"): HassEntity {
+    return {
+      entity_id,
+      state: "12.5",
+      attributes: { unit_of_measurement: "m³", device_class: deviceClass, state_class: "total_increasing" },
+    };
+  }
+
+  it("shows gas devices, meters and free gas meters in the gas tab", async () => {
+    const el = await gasTab(gasMock());
+    expect(root(el).querySelector(".diagram-card h2")!.textContent).toBe("Gas flow");
+    expect(node(el, "sensor.boiler").textContent).toContain("0.42 m³/h");
+    expect(node(el, "sensor.stove").textContent).toContain("0.12 m³/h");
+    expect(root(el).querySelector(".untracked")!.textContent).toContain("0.3 m³/h");
+    expect(root(el).querySelector('.node[data-stat="sensor.server"]')).toBeNull();
+    // The gas meter flows into Home; with a meter there is no placeholder.
+    expect(root(el).querySelector('.block.source[data-role="gas"]')!.textContent).toContain("Gas main");
+    expect(root(el).querySelectorAll(".placeholder").length).toBe(0);
+    expect(text(el)).toContain("Gas meters that are not in the energy dashboard yet.");
+    expect(text(el)).not.toContain("2026.12");
+    expect(text(el)).toContain("Dryer gas");
+    expect(text(el)).not.toContain("Garden tap");
+    // Flow sensors without a gas meter, from the gas list (no gallons).
+    expect(text(el)).toContain("Flow only");
+    expect(text(el)).toContain("These flow sensors have no gas meter.");
+    expect(text(el)).toContain("Heater flow");
+    // Groups and marks work like in the other tabs.
+    expect(root(el).querySelector(".select-mode")).not.toBeNull();
+    expect(root(el).querySelector(".suggest-groups")).not.toBeNull();
+    expect(root(el).querySelector(".types-toggle")).not.toBeNull();
+    node(el, "sensor.boiler").click();
+    await settle(el);
+    expect(text(el)).toContain("Flow sensor sensor.boiler_flow");
+    expect(text(el)).toContain("Flow now 0.42 m³/h");
+
+    const us = gasMock();
+    us.hass.config = { unit_system: { volume: "gal" } };
+    const el2 = await gasTab(us);
+    // 7 L/min are 14.8 ft³/h: gas never in gallons.
+    expect(node(el2, "sensor.boiler").textContent).toContain("14.8 ft³/h");
+  });
+
+  it("adds and moves gas devices in the gas list", async () => {
+    const el = await gasTab(gasMock());
+    const dryer = root(el).querySelector<HTMLElement>('.candidate[data-stat="sensor.dryer_gas"]')!;
+    drag(dryer, node(el, "sensor.stove"));
+    await settle(el);
+    drag(node(el, "sensor.stove"), root(el).querySelector<HTMLElement>(".block.home")!);
+    await settle(el);
+    expect(el._changes).toEqual([
+      { type: "add", stat: "sensor.dryer_gas", parent: "sensor.stove", stat_rate: "sensor.dryer_flow", kind: "gas" },
+      { type: "move", stat: "sensor.stove", parent: null, kind: "gas" },
+    ]);
+    expect(el.draftOf("gas").map((d) => d.stat_consumption)).toContain("sensor.dryer_gas");
+    // «Add» opens the add dialog, which names the flow sensor.
+    el._changes = [];
+    await settle(el);
+    root(el).querySelector<HTMLElement>('.candidate[data-stat="sensor.dryer_gas"] button')!.click();
+    await settle(el);
+    expect(dialogEl(el).textContent).toContain("Flow sensor: sensor.dryer_flow");
+    root(el).querySelector<HTMLButtonElement>('button.target[data-target="__home__"]')!.click();
+    await settle(el);
+    expect(el._changes).toEqual([
+      { type: "add", stat: "sensor.dryer_gas", parent: null, stat_rate: "sensor.dryer_flow", kind: "gas" },
+    ]);
+    // Electricity and water are not touched by gas changes.
+    expect(el.draftOf("electricity").some((d) => d.stat_consumption === "sensor.dryer_gas")).toBe(false);
+    expect(el.draftOf("water")).toEqual([]);
+    el.setTab("electricity");
+    await settle(el);
+    expect(root(el).querySelector('.node[data-stat="sensor.dryer_gas"]')).toBeNull();
+  });
+
+  it("still puts a free gas meter onto a gas source", async () => {
+    const el = await gasTab(gasMock());
+    el._dragged = { kind: "candidate", stat: "sensor.dryer_gas" };
+    expect(el._canDrop("__home__")).toBe(true);
+    const block = el.diagramLayout().blocks.find((b) => b.stat === "sensor.gas_main")!;
+    el._drop(`src:gas:${block.id}`);
+    await settle(el);
+    expect(el._changes).toEqual([
+      { type: "assign_source", role: "gas", stat: "sensor.dryer_gas", replace: "sensor.gas_main" },
+    ]);
+  });
+
+  it("renames, removes and replaces gas devices with the menu", async () => {
+    const el = await gasTab(gasMock());
+    const actions = () => node(el, "sensor.stove").querySelector<HTMLButtonElement>('button[aria-label^="Actions"]')!;
+    actions().click();
+    await settle(el);
+    // Gas devices have a flow sensor, not a power sensor.
+    expect(dialogEl(el).textContent).toContain("Flow sensor …");
+    buttonWith(el, "Rename").click();
+    await settle(el);
+    el._renameValue = "Hob";
+    buttonWith(el, "OK").click();
+    await settle(el);
+    actions().click();
+    await settle(el);
+    buttonWith(el, "Remove from the energy dashboard").click();
+    await settle(el);
+    expect(el._changes).toEqual([
+      { type: "rename", stat: "sensor.stove", name: "Hob", kind: "gas" },
+      { type: "remove", stat: "sensor.stove", kind: "gas" },
+    ]);
+    el._changes = [];
+    el._dialog = { kind: "replace", stat: "sensor.boiler" };
+    await settle(el);
+    expect(dialogEl(el).textContent).toContain("Flow sensor: sensor.dryer_flow");
+    dialogEl(el).querySelector<HTMLButtonElement>('button.target[data-target="sensor.dryer_gas"]')!.click();
+    await settle(el);
+    expect(el._changes).toEqual([
+      { type: "add", stat: "sensor.dryer_gas", parent: null, stat_rate: "sensor.dryer_flow", kind: "gas" },
+      { type: "move", stat: "sensor.stove", parent: "sensor.dryer_gas", kind: "gas" },
+      { type: "remove", stat: "sensor.boiler", kind: "gas" },
+    ]);
+  });
+
+  it("gives gas devices a flow sensor from the gas flow sensors", async () => {
+    const mock = gasMock();
+    mock.hass.states["sensor.heater_flow"] = {
+      entity_id: "sensor.heater_flow",
+      state: "0.1",
+      attributes: { unit_of_measurement: "m³/h", device_class: "volume_flow_rate", friendly_name: "Heater flow" },
+    };
+    const el = await gasTab(mock);
+    el._openPowerDialog({ kind: "device", stat: "sensor.stove" });
+    await settle(el);
+    const select = dialogEl(el).querySelector<HTMLSelectElement>("select")!;
+    expect([...select.options].map((o) => o.value)).toContain("sensor.heater_flow");
+    expect(dialogEl(el).textContent).toContain("Flow sensor");
+    select.value = "sensor.heater_flow";
+    select.dispatchEvent(new Event("change"));
+    await settle(el);
+    buttonWith(el, "OK").click();
+    await settle(el);
+    expect(el._changes).toEqual([
+      { type: "set_rate", stat: "sensor.stove", stat_rate: "sensor.heater_flow", kind: "gas" },
+    ]);
+  });
+
+  it("offers gas meters only the gas flow sensors", async () => {
+    const mock = gasMock();
+    (mock.responses["energy_flow_mapper/get"] as Snapshot).flow_candidates = [
+      info("sensor.tap_flow", "Tap flow", { unit: "gal/min" }),
+    ];
+    const el = await gasTab(mock);
+    expect(el._powerOptions("sensor.gas_main").map((o) => o.entity_id)).toEqual(["sensor.heater_flow"]);
+    el.setTab("water");
+    await settle(el);
+    expect(el._powerOptions("sensor.tap").map((o) => o.entity_id)).toEqual(["sensor.tap_flow"]);
+  });
+
+  it("shows gas in m³ or kWh for a period", async () => {
+    const mock = gasMock();
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    snap.prefs.device_consumption_gas!.push({ stat_consumption: "sensor.oven" });
+    snap.stats["sensor.oven"] = info("sensor.oven", "Oven", { unit: "kWh", device_class: "energy" });
+    mock.responses["energy_flow_mapper/energy"] = (msg: { period: string }) => ({
+      period: msg.period,
+      start: "",
+      end: "",
+      energy: { "sensor.boiler": 3.5, "sensor.stove": 1.25, "sensor.oven": 41, "sensor.gas_main": 5 },
+      water_unit: "L",
+      gas_unit: "m³",
+      untracked: {},
+      issues: [],
+    });
+    const el = await gasTab(mock);
+    el.setPeriod("week");
+    await settle(el);
+    expect(node(el, "sensor.boiler").textContent).toContain("3.5 m³");
+    expect(node(el, "sensor.stove").textContent).toContain("1.25 m³");
+    expect(node(el, "sensor.oven").textContent).toContain("41 kWh");
+    expect(root(el).querySelector(".untracked")!.textContent).toContain("2.25 m³");
+    expect(root(el).querySelector('.block.source[data-role="gas"] .value')!.textContent).toBe("5 m³");
+    node(el, "sensor.stove").click();
+    await settle(el);
+    expect(text(el)).toContain("Gas in period 1.25 m³");
+  });
+
+  it("marks issues and diff lines of gas devices", async () => {
+    const mock = gasMock();
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    snap.issues = [
+      { code: "not_gas_unit", severity: "warning", stat: "sensor.stove", details: { unit: "L" }, kind: "gas" },
+    ];
+    const el = await gasTab(mock);
+    expect(node(el, "sensor.stove").querySelector(".badge")!.getAttribute("title")).toBe("Unit L is not a gas unit");
+    expect(el._diffText({ type: "added", stat: "sensor.dryer_gas", parent: null, kind: "gas" })).toBe(
+      "Gas: Dryer gas added",
+    );
+    expect(el._diffText({ type: "rate", stat: "sensor.stove", kind: "gas" })).toBe(
+      "Gas: Flow sensor of Stove changed",
+    );
+    expect(el._diffText({ type: "removed", stat: "sensor.boiler", kind: "gas" })).toBe("Gas: Boiler removed");
+    // A gas issue does not mark an electricity device.
+    el.setTab("electricity");
+    await settle(el);
+    expect(root(el).querySelector(".badge")).toBeNull();
+  });
+
+  it("creates a gas meter from a gas flow sensor", async () => {
+    const mock = gasMock();
+    mock.responses["energy_flow_mapper/create_integral"] = {
+      entity_id: "sensor.heater_gas",
+      stat_rate: "sensor.heater_flow",
+      kind: "gas",
+    };
+    const el = await gasTab(mock);
+    root(el).querySelector<HTMLButtonElement>('.power-only li[data-stat="sensor.heater_flow"] button')!.click();
+    await settle(el);
+    expect(dialogEl(el).textContent).toContain("Create a gas meter for Heater flow?");
+    expect(dialogEl(el).textContent).toContain("“Heater flow Gas”");
+    root(el).querySelector<HTMLButtonElement>("dialog button.primary")!.click();
+    await settle(el);
+    // A flow sensor may measure water or gas: the panel names the kind.
+    expect(lastCall(mock, "energy_flow_mapper/create_integral")).toEqual({
+      type: "energy_flow_mapper/create_integral",
+      power_entity_id: "sensor.heater_flow",
+      name: "Heater flow Gas",
+      kind: "gas",
+    });
+    expect(el._changes).toEqual([
+      { type: "add", stat: "sensor.heater_gas", parent: null, stat_rate: "sensor.heater_flow", kind: "gas" },
+    ]);
+    expect(el._selected).toBe("sensor.heater_gas");
+  });
+
+  it("adds a created gas meter to the gas list without a kind in the answer", async () => {
+    const mock = gasMock();
+    mock.responses["energy_flow_mapper/create_integral"] = { entity_id: "sensor.heater_gas", stat_rate: "sensor.heater_flow" };
+    const el = await gasTab(mock);
+    await el._createMeter("sensor.heater_flow");
+    await settle(el);
+    expect(el._changes).toEqual([
+      { type: "add", stat: "sensor.heater_gas", parent: null, stat_rate: "sensor.heater_flow", kind: "gas" },
+    ]);
+  });
+
+  it("groups gas devices and suggests groups from areas", async () => {
+    const mock = gasMock();
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    snap.prefs.device_consumption_gas!.push({ stat_consumption: "sensor.oven" });
+    snap.stats["sensor.oven"] = info("sensor.oven", "Oven", { ...GAS, area_name: "Kitchen" });
+    snap.stats["sensor.boiler"] = info("sensor.boiler", "Boiler", { ...GAS, area_name: "Kitchen" });
+    snap.groups = {
+      electricity: [{ id: "e1", name: "Rack", parent: null, group: null, members: ["sensor.server"] }],
+    };
+    const el = await gasTab(mock);
+    // Groups of another list (and an old snapshot without gas groups) stay out.
+    expect(el._groups).toEqual([]);
+    buttonWith(el, "Suggest groups from areas").click();
+    await settle(el);
+    expect(el._changes).toEqual([
+      expect.objectContaining({
+        type: "create_group",
+        name: "Kitchen",
+        parent: null,
+        members: ["sensor.boiler", "sensor.oven"],
+        kind: "gas",
+      }),
+    ]);
+    expect(el._groups.map((g) => g.members)).toEqual([["sensor.boiler", "sensor.oven"]]);
+    expect(el.groupsOf("electricity").map((g) => g.id)).toEqual(["e1"]);
+  });
+
+  it("sums gas meters with a flow sum, never with a gas source", async () => {
+    const mock = gasMock();
+    mock.hass.states["sensor.stove"] = meter("sensor.stove");
+    mock.responses["energy_flow_mapper/create_sum_meter"] = { entity_id: "sensor.cooking", stat_rate: "sensor.cooking_flow" };
+    const el = await gasTab(mock);
+    el._openSum({ origin: "sensor.stove" });
+    await settle(el);
+    expect(dialogEl(el).textContent).toContain("“Stove Flow” adds up their flow");
+    [...dialogEl(el).querySelectorAll("button")].find((b) => b.textContent!.trim() === "Create")!.click();
+    await settle(el);
+    expect(lastCall(mock, "energy_flow_mapper/create_sum_meter")).toMatchObject({
+      kind: "gas",
+      name: "Stove Gas",
+      entity_ids: ["sensor.stove"],
+      rate_entity_ids: ["sensor.stove_flow"],
+      rate_name: "Stove Flow",
+    });
+    expect(el._changes).toEqual([
+      { type: "add", stat: "sensor.cooking", parent: "sensor.boiler", stat_rate: "sensor.cooking_flow", kind: "gas" },
+      { type: "move", stat: "sensor.stove", parent: "sensor.cooking", kind: "gas" },
+    ]);
+    // An energy meter is not a gas meter; a gas source has no flow to add.
+    mock.hass.states["sensor.tv"] = meter("sensor.tv", "energy");
+    el._dialog = {
+      kind: "sum",
+      group: null,
+      origin: "sensor.stove",
+      added: ["sensor.stove", "sensor.tv", "sensor.gas_main"],
+      picking: false,
+    };
+    el._renameValue = "Panel Gas";
+    await settle(el);
+    expect(dialogEl(el).querySelector('.sum-member[data-stat="sensor.tv"]')!.textContent).toContain(
+      "Device class is not gas",
+    );
+    expect(dialogEl(el).textContent).toContain("the flow of a gas source cannot be added to a flow sum");
+  });
+
+  it("names gas devices that share a name with the entity part", async () => {
+    const mock = gasMock();
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    for (const [stat, entityName] of [
+      ["sensor.boiler", "Boiler Heating"],
+      ["sensor.stove", "Boiler Water"],
+    ]) {
+      snap.stats[stat] = info(stat, entityName, { ...GAS, energy_name: "Boiler", energy_entity_name: entityName });
+    }
+    const el = await gasTab(mock);
+    expect(node(el, "sensor.boiler").querySelector(".node-name")!.textContent).toBe("Boiler Heating");
+    expect(node(el, "sensor.stove").querySelector(".node-name")!.textContent).toBe("Boiler Water");
   });
 });
 
@@ -2241,6 +2656,7 @@ describe("meters for flow sensors", () => {
     expect(lastCall(mock, "energy_flow_mapper/create_integral")).toMatchObject({
       power_entity_id: "sensor.tap_flow",
       name: "Tap flow Water",
+      kind: "water",
     });
     expect(el._changes).toEqual([
       { type: "add", stat: "sensor.tap_flow_water", parent: null, stat_rate: "sensor.tap_flow", kind: "water" },
@@ -2605,6 +3021,20 @@ describe("home meter", () => {
     const el = await mount(homeMock(true, WITH_HOME));
     el._tab = "water";
     await settle(el);
+    expect(text(el)).not.toContain("covered by devices");
+    expect([...root(el).querySelectorAll("button")].some((b) => b.textContent!.includes("Coverage"))).toBe(false);
+  });
+
+  it("shows no coverage or Home value in the gas tab with gas devices", async () => {
+    localStorage.clear();
+    const mock = homeMock(true, WITH_HOME);
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    snap.gas_devices_supported = true;
+    snap.prefs.device_consumption_gas = [{ stat_consumption: "sensor.boiler" }];
+    const el = await mount(mock);
+    el.setTab("gas");
+    await settle(el);
+    expect(el._home()).toBeNull();
     expect(text(el)).not.toContain("covered by devices");
     expect([...root(el).querySelectorAll("button")].some((b) => b.textContent!.includes("Coverage"))).toBe(false);
   });
@@ -6806,6 +7236,12 @@ describe("safety-net hints and list polish", () => {
     );
     expect(el._diffText({ type: "rate", stat: "sensor.tap", kind: "water" })).toBe(
       "Water: Flow sensor of Garden tap changed",
+    );
+    expect(el._diffText({ type: "source_rate", stat: "sensor.attic", role: "gas" })).toBe(
+      "Flow sensor of Attic (Gas) changed",
+    );
+    expect(el._diffText({ type: "rate", stat: "sensor.tap", kind: "gas" })).toBe(
+      "Gas: Flow sensor of Garden tap changed",
     );
     // A backup's summary only counts its changes, of every kind.
     expect(el._summaryText({ rate: 1, source_rate: 2 })).toBe(

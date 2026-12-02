@@ -25,7 +25,7 @@ from custom_components.energy_flow_mapper import websocket as websocket_module
 from custom_components.energy_flow_mapper.const import DOMAIN, STORAGE_KEY
 from custom_components.energy_flow_mapper.hierarchy import DeviceKind
 
-from .common import MockConfigEntry, WebSocketGenerator, as_stored
+from .common import HA_GAS_DEVICES, MockConfigEntry, WebSocketGenerator, as_stored
 from .conftest import ENERGY_PREFS, _meter
 
 pytestmark = pytest.mark.usefixtures("sensors")
@@ -355,7 +355,7 @@ async def test_water_unit_warning_and_unknown_kind(
         hass,
         type=f"{DOMAIN}/validate",
         base_hash=base_hash,
-        changes=[{"type": "add", "stat": "sensor.attic_energy", "kind": "gas"}],
+        changes=[{"type": "add", "stat": "sensor.attic_energy", "kind": "oil"}],
     )
     assert response["error"]["code"] == "invalid_format"
 
@@ -902,7 +902,7 @@ async def test_card_errors(
     loaded_entry: MockConfigEntry,
 ) -> None:
     """Unknown lists and periods are refused; without the entry nothing works."""
-    for msg in ({"kind": "gas"}, {"period": "year"}):
+    for msg in ({"kind": "oil"}, {"period": "year"}):
         response = await send(hass_ws_client, hass, type=f"{DOMAIN}/card", **msg)
         assert response["error"]["code"] == "invalid_format"
     assert await hass.config_entries.async_unload(loaded_entry.entry_id)
@@ -1451,7 +1451,8 @@ async def test_export_current_and_backup(
         "energy_sources": as_stored(ENERGY_PREFS)["energy_sources"],
         "device_consumption": ENERGY_PREFS["device_consumption"],
         "device_consumption_water": [],
-        "groups": {"electricity": [], "water": []},
+        **({"device_consumption_gas": []} if HA_GAS_DEVICES else {}),
+        "groups": {"electricity": [], "water": [], "gas": []},
     }
 
     base_hash = await current_hash(hass_ws_client, hass)
@@ -2450,6 +2451,7 @@ async def test_get_returns_cleaned_groups(
             }
         ],
         "water": [],
+        "gas": [],
     }
 
 
@@ -2533,7 +2535,7 @@ async def test_save_groups_with_device_change(
     (stored,) = hass_storage[STORAGE_KEY]["data"]["backups"]
     assert stored["id"] == result["backup_id"]
     assert stored["data"] == {"device_consumption": ENERGY_PREFS["device_consumption"]}
-    assert stored["groups"] == {"electricity": [], "water": []}
+    assert stored["groups"] == {"electricity": [], "water": [], "gas": []}
     assert stored["summary"] == {"renamed": 1, "group_created": 1}
 
 
@@ -2561,7 +2563,7 @@ async def test_save_only_groups(
     (stored,) = hass_storage[STORAGE_KEY]["data"]["backups"]
     assert stored["id"] == result["backup_id"]
     assert stored["data"] == {}
-    assert stored["groups"] == {"electricity": [], "water": []}
+    assert stored["groups"] == {"electricity": [], "water": [], "gas": []}
     assert len(loaded_entry.runtime_data.groups.groups()["electricity"]) == 1
 
 
@@ -2689,6 +2691,7 @@ async def test_restore_brings_back_groups(
     assert loaded_entry.runtime_data.groups.groups() == {
         "electricity": [],
         "water": [],
+        "gas": [],
     }
     assert result["hash"] == await current_hash(hass_ws_client, hass)
     # The undone state is kept as a backup too, so the undo can be undone.
@@ -2749,7 +2752,7 @@ async def test_export_contains_groups(
         hass_ws_client, hass, type=f"{DOMAIN}/export", backup_id=saved["backup_id"]
     )
     data = response["result"]["data"]
-    assert data == {"groups": {"electricity": [], "water": []}}
+    assert data == {"groups": {"electricity": [], "water": [], "gas": []}}
 
 
 def _document(version: int, **data: Any) -> dict[str, Any]:
@@ -2796,7 +2799,7 @@ async def test_import_version_2_sets_groups(
         "group": None,
         "members": ["sensor.kitchen_energy"],
     }
-    document = _document(2, groups={"electricity": [group], "water": []})
+    document = _document(2, groups={"electricity": [group], "water": [], "gas": []})
     base_hash = await current_hash(hass_ws_client, hass)
     response = await send(
         hass_ws_client,
@@ -2825,7 +2828,7 @@ async def test_import_version_2_sets_groups(
     new_hash = response["result"]["hash"]
     assert new_hash == await current_hash(hass_ws_client, hass)
     (backup,) = hass_storage[STORAGE_KEY]["data"]["backups"]
-    assert backup["groups"] == {"electricity": [], "water": []}
+    assert backup["groups"] == {"electricity": [], "water": [], "gas": []}
     assert backup["summary"] == {"imported": 1}
 
     # The same file again is no change.
@@ -2936,7 +2939,7 @@ async def _group_with_removed_device(
         "members": ["sensor.main_energy", "sensor.garage_energy"],
     }
     await loaded_entry.runtime_data.groups.async_save(
-        {"electricity": [group], "water": []}
+        {"electricity": [group], "water": [], "gas": []}
     )
     saved = await save_changes(
         hass_ws_client,
@@ -3005,7 +3008,9 @@ async def test_v2_import_stores_groups_the_view_hides(
         "members": ["sensor.main_energy"],
     }
     document = _document(
-        2, device_consumption=devices, groups={"electricity": [group], "water": []}
+        2,
+        device_consumption=devices,
+        groups={"electricity": [group], "water": [], "gas": []},
     )
     base_hash = await current_hash(hass_ws_client, hass)
     response = await send(

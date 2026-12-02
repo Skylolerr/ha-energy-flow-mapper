@@ -21,6 +21,8 @@ from .const import PLAUSIBILITY_MIN_KWH, PLAUSIBILITY_RATIO
 KEY_SOURCES = "energy_sources"
 KEY_DEVICES = "device_consumption"
 KEY_DEVICES_WATER = "device_consumption_water"
+# Gas devices exist from Home Assistant 2026.12 on.
+KEY_DEVICES_GAS = "device_consumption_gas"
 
 STAT = "stat_consumption"
 PARENT = "included_in_stat"
@@ -56,6 +58,28 @@ SOURCE_ROLES: dict[str, dict[str, str]] = {
 SOURCE_ROLE_NAMES: tuple[str, ...] = tuple(
     dict.fromkeys(role for roles in SOURCE_ROLES.values() for role in roles.values())
 )
+
+# A battery measured per direction (Home Assistant 2026.12): a meter for each
+# flow, from the battery's point of view, in Home Assistant's order. These
+# roles are shown and counted, but not changed: they are not in
+# `SOURCE_ROLES`, so no change can find them (assigning them is for later).
+BATTERY_DIRECTION_ROLES: Final[dict[str, str]] = {
+    "stat_energy_from_grid": "from_grid",
+    "stat_energy_from_solar": "from_solar",
+    "stat_energy_to_home": "to_home",
+    "stat_energy_to_grid": "to_grid",
+}
+# Every key of a source that holds an energy statistic.
+SOURCE_STAT_KEYS: Final = (*SOURCE_ENERGY_KEYS, *BATTERY_DIRECTION_ROLES)
+
+
+def role_keys(source: Mapping[str, Any]) -> dict[str, str]:
+    """Return the roles of a source by key, the battery's directions too."""
+    roles = SOURCE_ROLES.get(source.get("type", ""), {})
+    if source.get("type") == "battery":
+        return roles | BATTERY_DIRECTION_ROLES
+    return roles
+
 
 # Source types the panel may change.
 EDITABLE_SOURCE_TYPES = ("grid", "solar", "battery", "gas", "water", "home")
@@ -94,10 +118,10 @@ type Prefs = Mapping[str, Any]
 
 
 class DeviceKind(StrEnum):
-    """The tabs: the device lists of the energy dashboard, and gas.
+    """The tabs, each with the device list of the energy dashboard.
 
-    Home Assistant has no gas devices, so gas only has sources; it is not in
-    `DEVICE_KEYS`.
+    Gas devices exist from Home Assistant 2026.12 on; on older releases the
+    gas tab only has sources (the integration refuses gas device changes).
     """
 
     ELECTRICITY = "electricity"
@@ -109,6 +133,7 @@ class DeviceKind(StrEnum):
 DEVICE_KEYS: dict[DeviceKind, str] = {
     DeviceKind.ELECTRICITY: KEY_DEVICES,
     DeviceKind.WATER: KEY_DEVICES_WATER,
+    DeviceKind.GAS: KEY_DEVICES_GAS,
 }
 
 
@@ -131,6 +156,7 @@ class IssueCode(StrEnum):
     STATISTIC_MISSING = "statistic_missing"
     NOT_ENERGY_UNIT = "not_energy_unit"
     NOT_WATER_UNIT = "not_water_unit"
+    NOT_GAS_UNIT = "not_gas_unit"
     CHILDREN_EXCEED_PARENT = "children_exceed_parent"
     DEVICES_EXCEED_HOME = "devices_exceed_home"
     COUNTED_TWICE = "counted_twice"
@@ -166,6 +192,7 @@ class AssignRole(StrEnum):
 UNIT_ISSUES: dict[DeviceKind, IssueCode] = {
     DeviceKind.ELECTRICITY: IssueCode.NOT_ENERGY_UNIT,
     DeviceKind.WATER: IssueCode.NOT_WATER_UNIT,
+    DeviceKind.GAS: IssueCode.NOT_GAS_UNIT,
 }
 
 
@@ -286,7 +313,7 @@ def source_energy_stats(sources: Sequence[Mapping[str, Any]]) -> set[str]:
     return {
         value
         for source in sources
-        for key in SOURCE_ENERGY_KEYS
+        for key in SOURCE_STAT_KEYS
         if isinstance(value := source.get(key), str)
     }
 
@@ -299,12 +326,17 @@ def source_kind(source: Mapping[str, Any]) -> DeviceKind:
     return DeviceKind.ELECTRICITY
 
 
-# The sensors of a grid connection's `power_config`, in HA's order.
+# The sensors of a `power_config`, in HA's order; the last four are a battery's
+# directions (2026.12).
 POWER_CONFIG_KEYS: Final = (
     "stat_rate",
     "stat_rate_inverted",
     "stat_rate_from",
     "stat_rate_to",
+    "stat_rate_from_grid",
+    "stat_rate_from_solar",
+    "stat_rate_to_home",
+    "stat_rate_to_grid",
 )
 
 
@@ -313,7 +345,7 @@ def source_roles(sources: Sequence[Mapping[str, Any]]) -> list[tuple[str, str]]:
     return [
         (role, value)
         for source in sources
-        for key, role in SOURCE_ROLES.get(source.get("type", ""), {}).items()
+        for key, role in role_keys(source).items()
         if isinstance(value := source.get(key), str)
     ]
 
@@ -429,7 +461,7 @@ def validate(
     kinds = {
         stat: source_kind(source)
         for source in all_sources
-        for key in SOURCE_ENERGY_KEYS
+        for key in SOURCE_STAT_KEYS
         if isinstance(stat := source.get(key), str)
     }
     # The home meter only measures Home; it may also be the grid import meter.
@@ -478,7 +510,9 @@ def _error_weights(issues: Sequence[Issue]) -> Counter[tuple[Any, ...]]:
 
 
 def ambiguous_devices(
-    devices: Sequence[Mapping[str, Any]], labels: Mapping[str, str | None]
+    devices: Sequence[Mapping[str, Any]],
+    labels: Mapping[str, str | None],
+    full_labels: Mapping[str, str | None] | None = None,
 ) -> set[str]:
     """Return the devices of one list whose label another device shares.
 
@@ -487,6 +521,10 @@ def ambiguous_devices(
     those get the entity name as well. A name set by the user counts towards a
     collision but never gives way; statistics without a device label do not
     take part. `labels` maps a statistic to its label without the entity part.
+
+    With `full_labels` (the labels with entity part), like 2026.12: devices
+    that only share a name keep their label when the entity part would not
+    tell them apart either, unless a name set by the user takes that label.
     """
     by_label: dict[str, set[str]] = {}
     named: set[str] = set()
@@ -502,6 +540,11 @@ def ambiguous_devices(
         stat
         for stats in by_label.values()
         if len(stats) > 1
+        and (
+            full_labels is None
+            or stats & named
+            or len({full_labels.get(stat) for stat in stats - named}) > 1
+        )
         for stat in stats
         if stat not in named
     }
@@ -1097,6 +1140,12 @@ _HOME_SIGNS: dict[str, int] = {
     "production": 1,
     "discharge": 1,
     "charge": -1,
+    # A battery per direction: charging from grid or solar, discharging into
+    # the home or the grid.
+    "from_grid": -1,
+    "from_solar": -1,
+    "to_home": 1,
+    "to_grid": 1,
 }
 
 
@@ -1180,6 +1229,7 @@ _OWN_COVERS: dict[str, IssueCode] = {
     "statistics_not_defined": IssueCode.STATISTIC_MISSING,
     "entity_unexpected_unit_energy": IssueCode.NOT_ENERGY_UNIT,
     "entity_unexpected_unit_water": IssueCode.NOT_WATER_UNIT,
+    "entity_unexpected_unit_gas": IssueCode.NOT_GAS_UNIT,
 }
 
 PRICE_ISSUE_TYPES: Final = frozenset(

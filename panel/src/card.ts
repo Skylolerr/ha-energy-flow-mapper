@@ -46,11 +46,14 @@ import {
   errorText,
   formatEnergy,
   formatFlow,
+  formatGas,
+  formatGasFlow,
   formatNumber,
   formatPower,
   formatVolume,
   haIssueText,
   hasKey,
+  isEnergyUnit,
   localize,
   type StringKey,
 } from "./localize";
@@ -94,6 +97,8 @@ export interface CardData {
   devices: CardDevice[];
   sources: CardSource[];
   water_unit: string;
+  /** "m³" or "ft³": gas with a volume unit; gas measured by energy comes in kWh. */
+  gas_unit?: string;
   energy?: Record<string, number | null>;
   issues?: Issue[];
   home_supported?: boolean;
@@ -114,7 +119,7 @@ function isEntity(stat: string): boolean {
 
 /** The header a card shows when it has no title of its own. */
 function defaultTitle(hass: HomeAssistant | undefined, kind: DeviceKind | undefined): string {
-  return localize(hass, kind === "water" ? "diagram_water" : "diagram");
+  return localize(hass, kind === "water" ? "diagram_water" : kind === "gas" ? "diagram_gas_flow" : "diagram");
 }
 
 /** Every node of a display tree, parents before children. */
@@ -328,23 +333,51 @@ export class EnergyFlowMapperCardView extends LitElement {
     let value: number | null = null;
     if (block.stat && role !== undefined && role !== "battery" && role !== "consumption") {
       if (this.config?.period === "now") {
-        value = this.hass ? sourceNow(this.hass, block.source, role) : null;
+        // A gas meter's flow sensor reads like a gas device's.
+        value = !this.hass
+          ? null
+          : role === "gas"
+            ? rateValue(this.hass, block.source?.stat_rate, "gas")
+            : sourceNow(this.hass, block.source, role);
       } else if (this._data?.home?.stale !== block.stat) {
         value = this._data?.energy?.[block.stat] ?? null;
       }
     }
     return html`<span class="sub"
-      >${value === null ? nothing : html`<span class="value">${this._format(value)}</span> · `}${name}</span
+      >${value === null ? nothing : html`<span class="value">${this._format(value, block.stat)}</span> · `}${name}</span
     >`;
   }
 
-  _format(value: number): string {
-    const water = this.config?.kind === "water";
+  /** A value of the card's kind and period; `stat` is the meter it belongs to (gas: by energy or volume). */
+  _format(value: number, stat?: string): string {
+    const kind = this.config?.kind;
+    if (kind === "gas") {
+      const sent = this._data?.gas_unit;
+      const unit = sent && !isEnergyUnit(sent) ? sent : this.hass?.config?.unit_system?.volume === "gal" ? "ft³" : "m³";
+      return this.config?.period === "now"
+        ? formatGasFlow(this.hass, value, unit)
+        : formatGas(this.hass, value, this._gasByEnergy(stat), unit);
+    }
+    const water = kind === "water";
     const unit = this._data?.water_unit ?? "L";
     if (this.config?.period === "now") {
       return water ? formatFlow(this.hass, value, unit) : formatPower(this.hass, value);
     }
     return water ? formatVolume(this.hass, value, unit) : formatEnergy(this.hass, value);
+  }
+
+  /**
+   * Whether gas of the period is in kWh: the meter `stat` has an energy unit;
+   * without a meter (a group, Home), when every gas device has one.
+   */
+  private _gasByEnergy(stat?: string): boolean {
+    const unitOf = (entity: string) => this.hass?.states[entity]?.attributes.unit_of_measurement;
+    const unit = stat === undefined ? undefined : unitOf(stat);
+    if (unit) {
+      return isEnergyUnit(unit);
+    }
+    const devices = this._data?.devices ?? [];
+    return devices.length > 0 && devices.every((d) => isEnergyUnit(unitOf(d.stat)));
   }
 
   /** The header text; an empty title hides the whole header. */
@@ -626,7 +659,7 @@ export class EnergyFlowMapperCardView extends LitElement {
         </div>`;
       case "untracked": {
         const value = rest.get(block.stat!);
-        const valueText = value == null ? this._t("none") : this._format(value);
+        const valueText = value == null ? this._t("none") : this._format(value, block.stat!);
         const names = value == null ? [] : (missing.get(block.stat!) ?? []).map((stat) => this._deviceName(stat));
         const hint = !names.length
           ? null
@@ -738,7 +771,7 @@ export class EnergyFlowMapperCardView extends LitElement {
     const stat = block.stat!;
     const device = this._data?.devices.find((d) => d.stat === stat);
     const value = this._values(this._devices().filter((d) => d.stat_consumption === stat)).get(stat) ?? null;
-    const sub = [value === null ? null : this._format(value), device?.area].filter(Boolean).join(" · ");
+    const sub = [value === null ? null : this._format(value, stat), device?.area].filter(Boolean).join(" · ");
     const issues = (this._data?.issues ?? []).filter((i) => i.stat === stat);
     const titles = [
       ...(issues.length ? [this._t("issue_children_exceed_parent")] : []),
@@ -1057,7 +1090,9 @@ export class EnergyFlowMapperCardEditor extends LitElement {
       { name: "show_sources", selector: { boolean: {} } },
       { name: "show_untracked", selector: { boolean: {} } },
       // Coverage is measured against the home consumption: electricity only.
-      ...(this._config?.kind === "water" ? [] : [{ name: "show_coverage", selector: { boolean: {} } }]),
+      ...(this._config?.kind === "water" || this._config?.kind === "gas"
+        ? []
+        : [{ name: "show_coverage", selector: { boolean: {} } }]),
       { name: "show_types", selector: { boolean: {} } },
     ];
   }

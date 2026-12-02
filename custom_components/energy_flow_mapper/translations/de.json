@@ -124,6 +124,9 @@
     "values_changed": {
       "message": "Die Werte der Zähler von {entity_id} haben sich seit der Vorschau geändert. Prüfe die Einrichtung erneut und erstelle sie dann."
     },
+    "gas_devices_not_supported": {
+      "message": "Diese Home-Assistant-Version kennt keine Gas-Geräte; dafür braucht es 2026.12 oder neuer."
+    },
     "home_not_supported": {
       "message": "Diese Home-Assistant-Version kennt keinen Hauszähler; dafür braucht es 2026.11 oder neuer."
     },

@@ -512,6 +512,14 @@ describe("applyGroupChanges", () => {
     expect(applyGroupChanges(water, [], [change], "electricity")).toEqual([]);
   });
 
+  it("groups gas devices", () => {
+    const gas = [dev("g1"), dev("g2")];
+    const change = create("g", ["g1", "g2"], null, { kind: "gas" });
+    expect(applyGroupChanges(gas, [], [change], "gas")[0].members).toEqual(["g1", "g2"]);
+    expect(applyGroupChanges(gas, [], [change], "water")).toEqual([]);
+    expect(applyGroupChanges(gas, [], [change], "electricity")).toEqual([]);
+  });
+
   it("skips unknown group ids", () => {
     const stored = [grp("g", ["a"], "p")];
     const changes: Change[] = [
@@ -824,6 +832,13 @@ describe("areaGroups", () => {
     const stats = { a: info("a", "Bath"), b: info("b", "Bath") };
     const [change] = areaGroups(devices, [], stats, (area) => area, "water");
     expect(change).toMatchObject({ kind: "water", members: ["a", "b"] });
+  });
+
+  it("names the list of the change for gas", () => {
+    const devices = [dev("a"), dev("b")];
+    const stats = { a: info("a", "Kitchen"), b: info("b", "Kitchen") };
+    const [change] = areaGroups(devices, [], stats, (area) => area, "gas");
+    expect(change).toMatchObject({ kind: "gas", members: ["a", "b"] });
   });
 });
 

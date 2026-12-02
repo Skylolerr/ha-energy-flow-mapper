@@ -206,6 +206,24 @@ describe("export: anonymize", () => {
     expect(svg).not.toContain("Meier");
     expect(svg).not.toContain("Kinderzimmer");
   });
+
+  it("does not leak names in the gas tab with gas devices", async () => {
+    const snap = snapshot();
+    snap.gas_devices_supported = true;
+    snap.prefs.energy_sources.push({ type: "gas", stat_energy_from: "sensor.gas", name: "Gas Meier" } as never);
+    snap.prefs.device_consumption_gas = [{ stat_consumption: "sensor.boiler", name: "Boiler Meier" }];
+    snap.stats["sensor.gas"] = info("sensor.gas", "Gas main Meier", { unit: "m³" });
+    snap.stats["sensor.boiler"] = info("sensor.boiler", "Boiler Meier", { unit: "m³", area_name: "Kinderzimmer" });
+    const el = await mount(mockHass(snap));
+    el.setTab("gas");
+    await settle(el);
+    expect(el.diagramLayout().blocks.some((b) => b.kind === "device" && b.stat === "sensor.boiler")).toBe(true);
+    const toPng = capture(el);
+    await el._saveImage(true);
+    const svg = toPng.mock.calls[0][0];
+    expect(svg).not.toContain("Meier");
+    expect(svg).not.toContain("Kinderzimmer");
+  });
 });
 
 describe("export: footer fits", () => {

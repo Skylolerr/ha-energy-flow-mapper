@@ -68,12 +68,15 @@ async def test_diagnostics(hass: HomeAssistant, loaded_entry: MockConfigEntry) -
         "groups": {
             "electricity": {"count": 3, "max_depth": 2},
             "water": {"count": 0, "max_depth": 0},
+            "gas": {"count": 0, "max_depth": 0},
         },
         "sources": {"grid": 1, "solar": 1, "battery": 1},
         "devices": 3,
         "water_devices": 2,
         "tree_depth": 2,
         "water_tree_depth": 2,
+        "gas_devices": 0,
+        "gas_tree_depth": 0,
         "issues": {"missing_parent": 1},
     }
     assert "sensor." not in str(result)
@@ -96,5 +99,6 @@ async def test_diagnostics_unsupported(
         "groups": {
             "electricity": {"count": 0, "max_depth": 0},
             "water": {"count": 0, "max_depth": 0},
+            "gas": {"count": 0, "max_depth": 0},
         },
     }

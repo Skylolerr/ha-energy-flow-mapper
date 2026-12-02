@@ -155,8 +155,13 @@ solar, battery or water meter, and which meters are not used yet.
   sensor names. The image is made in your browser and sent nowhere.
 - **Water tab** – water devices and meters, in litres and m³ (gallons with US units).
 - **Gas tab** – your gas meters with their use, in m³ (ft³ with US units) or kWh; assign,
-  replace and remove them. Home Assistant has no gas devices, so there is nothing to
-  arrange below them.
+  replace and remove them. With Home Assistant 2026.12 or newer it also holds your **gas
+  devices**, arranged like water devices (groups, sum meters, flow sensors, *Create meter*
+  from a gas flow, the card); before 2026.12 Home Assistant has no gas devices.
+- **Batteries measured per direction** (Home Assistant 2026.12) – a battery with a meter
+  for each flow (charging from grid and solar, discharging to home and grid) shows each
+  flow as a block, and Home counts them. Change such a battery in the energy settings of
+  Home Assistant.
 - **Backups, export and import** – restore any earlier state or keep a copy elsewhere.
 - **English, German, French and Italian**, light and dark theme, phone layout.
 
@@ -812,12 +817,14 @@ source when they differ by more than 0.5 kWh or 15 %, whichever is larger.
 - A group used as the card's start point (`root: group:<id>`) opens expanded.
 - Prices, costs and solar forecasts are edited in the energy settings of Home Assistant,
   not in the panel.
-- Home Assistant has no gas devices, so the *Gas* tab has gas meters only. Gas
-  meters that measure energy (kWh) instead of volume are not offered as free gas meters;
-  assign them in the energy settings of Home Assistant. The dashboard card does not show
-  gas.
-- "Create meter" needs a flow in litres, m³, ft³ or gallons per time unit; mL/s has no
-  matching water unit.
+- Before Home Assistant 2026.12 there are no gas devices, so the *Gas* tab has gas
+  meters only and the dashboard card shows no gas. Gas meters that measure energy (kWh)
+  instead of volume are not offered as free gas meters; assign them in the energy
+  settings of Home Assistant (as a gas device, they are accepted).
+- A battery measured per direction (Home Assistant 2026.12) is shown, but not changed in
+  the panel yet: assign its meters and power sensors in the energy settings.
+- "Create meter" needs a flow in litres, m³, ft³ or gallons per time unit (gas: no
+  gallons); mL/s has no matching water unit.
 - An external statistic in m³ is offered as free water meter and as free gas meter; you
   decide what it measures.
 - Dragging works with a mouse and with a long press on phones; the ⋮ menu offers the

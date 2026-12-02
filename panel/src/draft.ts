@@ -55,7 +55,13 @@ export type SourceRole =
   | "gas"
   | "water"
   | "home"
-  | "consumption";
+  | "consumption"
+  // A battery measured per direction (HA 2026.12), from the battery's view;
+  // shown but not changed (they are no assign or unassign roles).
+  | "from_grid"
+  | "from_solar"
+  | "to_home"
+  | "to_grid";
 
 export interface SourceRow {
   type: string;
@@ -279,7 +285,7 @@ export function replaceChanges(
   if (old === undefined || oldStat === newStat) {
     return [];
   }
-  const kind = opts.kind === "water" ? { kind: "water" as const } : {};
+  const kind = kindField(opts.kind);
   const children = devices
     .filter((d) => d.included_in_stat === oldStat && d.stat_consumption !== oldStat)
     .map((d) => d.stat_consumption);
@@ -395,7 +401,11 @@ export function displayName(
  * part (a statistic with an `energy_entity_name`); an own name counts but
  * never gives way.
  */
-export function ambiguousDevices(devices: Device[], stats: Record<string, StatInfo | undefined>): Set<string> {
+export function ambiguousDevices(
+  devices: Device[],
+  stats: Record<string, StatInfo | undefined>,
+  whenDistinct = false,
+): Set<string> {
   const byLabel = new Map<string, Set<string>>();
   const named = new Set<string>();
   for (const device of devices) {
@@ -414,7 +424,15 @@ export function ambiguousDevices(devices: Device[], stats: Record<string, StatIn
   }
   const result = new Set<string>();
   for (const group of byLabel.values()) {
-    if (group.size > 1) {
+    // HA 2026.12 (`whenDistinct`): devices that only share a name keep their
+    // label when their entity part is the same too, unless a name set by
+    // the user takes that label.
+    const unnamed = [...group].filter((stat) => !named.has(stat));
+    const distinct =
+      !whenDistinct ||
+      unnamed.length < group.size ||
+      new Set(unnamed.map((stat) => stats[stat]?.energy_entity_name ?? null)).size > 1;
+    if (group.size > 1 && distinct) {
       for (const stat of group) {
         if (!named.has(stat)) {
           result.add(stat);
@@ -474,13 +492,13 @@ export function flowInLitresPerMinute(
   return stateValue(hass, entityId, FLOW_FACTORS, "L/min");
 }
 
-/** Power in W (electricity) or flow in L/min (water) of a rate sensor. */
+/** Power in W (electricity) or flow in L/min (water, gas) of a rate sensor. */
 export function rateValue(
   hass: HomeAssistant,
   entityId: string | undefined,
   kind: DeviceKind,
 ): number | null {
-  return kind === "water" ? flowInLitresPerMinute(hass, entityId) : powerInWatts(hass, entityId);
+  return kind === "electricity" ? powerInWatts(hass, entityId) : flowInLitresPerMinute(hass, entityId);
 }
 
 /** What `sourcePower` needs of a source: its derived sensor and its `power_config`. */
@@ -554,6 +572,12 @@ export function sourceNow(
     case "water":
       // A sensor reporting "-0" shows 0.
       return value === 0 ? 0 : value;
+    case "from_grid":
+    case "from_solar":
+    case "to_home":
+    case "to_grid":
+      // A direction's own sensor: never below 0.
+      return Math.max(value, 0);
     default:
       return null;
   }
@@ -681,8 +705,38 @@ export function sourceRows(sources: Source[], kind?: Tab): SourceRow[] {
     if (to !== null && source.stat_energy_to) {
       rows.push({ type: source.type, role: to, stat: source.stat_energy_to, name: source.name, ...rate });
     }
+    if (source.type === "battery") {
+      // Each direction shows its own power sensor of the `power_config`.
+      const directions = (source.power_config ?? {}) as Record<string, unknown>;
+      for (const [key, role] of BATTERY_DIRECTIONS) {
+        const stat = (source as Record<string, unknown>)[key];
+        if (typeof stat === "string" && stat) {
+          const own = directions[key.replace("energy", "rate")];
+          rows.push({
+            type: source.type,
+            role,
+            stat,
+            name: source.name,
+            ...(typeof own === "string" && own ? { stat_rate: own } : {}),
+          });
+        }
+      }
+    }
   }
   return rows;
+}
+
+/** The meters of a battery measured per direction (HA 2026.12), in HA's order. */
+export const BATTERY_DIRECTIONS: readonly (readonly [string, SourceRole])[] = [
+  ["stat_energy_from_grid", "from_grid"],
+  ["stat_energy_from_solar", "from_solar"],
+  ["stat_energy_to_home", "to_home"],
+  ["stat_energy_to_grid", "to_grid"],
+];
+
+/** Whether a source role is a direction of a battery measured per direction. */
+export function isBatteryDirection(role: string | undefined): boolean {
+  return BATTERY_DIRECTIONS.some(([, r]) => r === role);
 }
 
 const ENERGY_KEYS = ["stat_energy_from", "stat_energy_to"] as const;
@@ -733,9 +787,21 @@ export function parsePowerConfig(raw: unknown): PowerConfig | null {
   return validPowerConfig(raw) ? ({ ...raw } as PowerConfig) : null;
 }
 
-/** The device list a tab shows: water has its own, electricity is the default, gas has none. */
-export function tabKind(tab: Tab): DeviceKind {
-  return tab === "water" ? "water" : "electricity";
+/**
+ * The device list a tab shows: water has its own, gas only where Home
+ * Assistant has gas devices (`gasDevices`, 2026.12 and newer), electricity
+ * is the default (also on a gas tab without devices, which shows none).
+ */
+export function tabKind(tab: Tab, gasDevices = false): DeviceKind {
+  if (tab === "water" || (tab === "gas" && gasDevices)) {
+    return tab;
+  }
+  return "electricity";
+}
+
+/** The `kind` of a device change: electricity changes leave it out. */
+export function kindField(kind: DeviceKind): { kind?: DeviceKind } {
+  return kind === "electricity" ? {} : { kind };
 }
 
 /**

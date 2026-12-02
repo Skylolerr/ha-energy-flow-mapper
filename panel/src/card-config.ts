@@ -7,7 +7,8 @@ export const CARD_TAG = "energy-flow-mapper-card";
 export const CARD_VIEW_TAG = "energy-flow-mapper-card-view";
 export const CARD_EDITOR_TAG = "energy-flow-mapper-card-editor";
 
-export const CARD_KINDS: readonly DeviceKind[] = ["electricity", "water"];
+/** Gas works only where Home Assistant has gas devices (2026.12 and newer); the card says so otherwise. */
+export const CARD_KINDS: readonly DeviceKind[] = ["electricity", "water", "gas"];
 export const CARD_PERIODS: readonly Period[] = ["now", "today", "week", "month"];
 export const CARD_ORIENTATIONS: readonly Orientation[] = ["horizontal", "vertical"];
 

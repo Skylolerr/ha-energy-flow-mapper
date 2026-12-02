@@ -126,7 +126,9 @@ describe("card configuration", () => {
       root: "sensor.a",
     });
     expect(() => cardConfig(null)).toThrow("Invalid configuration");
-    expect(() => cardConfig({ kind: "gas" })).toThrow("kind must be one of");
+    expect(() => cardConfig({ kind: "oil" })).toThrow("kind must be one of");
+    // Gas devices (Home Assistant 2026.12 and newer) have a card too.
+    expect(cardConfig({ kind: "gas" }).kind).toBe("gas");
     expect(() => cardConfig({ period: "year" })).toThrow("period must be one of");
     expect(() => cardConfig({ title: 3 })).toThrow("title must be text");
   });
@@ -183,7 +185,7 @@ describe("card loader", () => {
 
   it("checks the configuration at once and passes it to the card", async () => {
     const card = document.createElement(CARD_TAG) as EnergyFlowMapperCard;
-    expect(() => card.setConfig({ kind: "gas" })).toThrow();
+    expect(() => card.setConfig({ kind: "oil" })).toThrow();
     const mock = mockHass();
     card.setConfig({ type: `custom:${CARD_TAG}`, period: "now" });
     card.hass = mock.hass;
@@ -672,6 +674,51 @@ describe("card", () => {
     expect(block(now, "sensor.house")!.textContent).toContain("8.33 L/min");
   });
 
+  it("shows gas by volume or by energy, and its flow per hour", async () => {
+    const gas: CardData = {
+      kind: "gas",
+      devices: [
+        { stat: "sensor.boiler", name: "Boiler", parent: null, stat_rate: "sensor.boiler_flow", area: null },
+        { stat: "sensor.stove", name: "Stove", parent: "sensor.boiler", stat_rate: null, area: null },
+        { stat: "sensor.dryer", name: "Dryer", parent: null, stat_rate: null, area: null },
+      ],
+      sources: [{ type: "gas", role: "gas", stat: "sensor.gas_main", name: "Gas main", stat_rate: "sensor.main_flow" }],
+      water_unit: "L",
+      gas_unit: "m³",
+    };
+    const mock = mockHass((msg) =>
+      msg.period
+        ? { ...gas, energy: { "sensor.boiler": 3.5, "sensor.stove": 1.25, "sensor.dryer": 41 }, issues: [] }
+        : gas,
+    );
+    const state = (entity_id: string, value: string, unit: string) => ({
+      entity_id,
+      state: value,
+      attributes: { unit_of_measurement: unit },
+    });
+    mock.hass.states["sensor.boiler_flow"] = state("sensor.boiler_flow", "0.42", "m³/h");
+    mock.hass.states["sensor.main_flow"] = state("sensor.main_flow", "10", "L/min");
+    mock.hass.states["sensor.boiler"] = state("sensor.boiler", "1200", "m³");
+    // A gas meter measured by energy comes in kWh.
+    mock.hass.states["sensor.dryer"] = state("sensor.dryer", "900", "kWh");
+    const month = await view({ kind: "gas", period: "month" }, mock);
+    expect(mock.calls[0]).toMatchObject({ kind: "gas", period: "month" });
+    expect(text(month)).toContain("Gas flow");
+    expect(block(month, "sensor.boiler")!.textContent).toContain("3.5 m³");
+    expect(block(month, "sensor.stove")!.textContent).toContain("1.25 m³");
+    expect(block(month, "sensor.dryer")!.textContent).toContain("41 kWh");
+    expect(month.shadowRoot!.querySelector('.block.source[data-role="gas"]')!.textContent).toContain("Gas main");
+    const now = await view({ kind: "gas", period: "now" }, mock);
+    // 0.42 m³/h, never in gallons; the gas meter's flow too (10 L/min are 0.6 m³/h).
+    expect(block(now, "sensor.boiler")!.textContent).toContain("0.42 m³/h");
+    expect(now.shadowRoot!.querySelector('.block.source[data-role="gas"]')!.textContent).toContain("0.6 m³/h");
+  });
+
+  it("says so when Home Assistant has no gas devices", async () => {
+    const el = await view({ kind: "gas" }, mockHass(() => ({ translation_key: "gas_devices_not_supported" })));
+    expect(text(el)).toContain("This Home Assistant release has no gas devices; they need 2026.12 or newer.");
+  });
+
   it("opens the history of entities, not of external statistics", async () => {
     const el = await view({ period: "now" });
     const events: string[] = [];
@@ -759,7 +806,7 @@ describe("card editor", () => {
       { value: "portal:tv", label: "TV" },
     ]);
     const kind = schema[1].selector as { select: { options: { label: string }[] } };
-    expect(kind.select.options.map((o) => o.label)).toEqual(["Electricity", "Water"]);
+    expect(kind.select.options.map((o) => o.label)).toEqual(["Electricity", "Water", "Gas"]);
     const orientation = schema[4].selector as { select: { options: { value: string; label: string }[] } };
     expect(orientation.select.options).toEqual([
       { value: "horizontal", label: "Horizontal" },
@@ -809,6 +856,8 @@ describe("card editor", () => {
   it("offers the coverage only for electricity", async () => {
     const el = await editor({ kind: "water" });
     expect(el.schema().map((f) => f.name)).not.toContain("show_coverage");
+    const gas = await editor({ kind: "gas" });
+    expect(gas.schema().map((f) => f.name)).not.toContain("show_coverage");
   });
 
   it("reports changes; another list drops the device", async () => {

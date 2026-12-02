@@ -24,6 +24,8 @@ PLAUSIBILITY_RATIO: Final = 0.05
 PLAUSIBILITY_MIN_KWH: Final = 0.1
 # The same for water, in litres (converted for gallons).
 PLAUSIBILITY_MIN_LITERS: Final = 10.0
+# The same for gas, in m³ (about 0.1 kWh; converted for ft³).
+PLAUSIBILITY_MIN_GAS_M3: Final = 0.01
 
 ISSUE_UNSUPPORTED_ENERGY_API: Final = "unsupported_energy_api"
 

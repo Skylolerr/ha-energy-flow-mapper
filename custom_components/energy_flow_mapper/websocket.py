@@ -28,7 +28,7 @@ from homeassistant.util.unit_conversion import VolumeConverter
 
 from . import energy_access
 from .candidates import (
-    UNITS,
+    DEVICE_UNITS,
     async_candidates,
     async_child_pairs,
     async_external_candidates,
@@ -38,9 +38,15 @@ from .candidates import (
     async_stat_info,
     async_stat_units,
     async_stats_info,
+    entity_part_when_distinct,
     mark_daily_reset,
 )
-from .const import DOMAIN, PLAUSIBILITY_MIN_KWH, PLAUSIBILITY_MIN_LITERS
+from .const import (
+    DOMAIN,
+    PLAUSIBILITY_MIN_GAS_M3,
+    PLAUSIBILITY_MIN_KWH,
+    PLAUSIBILITY_MIN_LITERS,
+)
 from .daily_reset import async_daily_resetting
 from .device_rules import Method
 from .energy_stats import (
@@ -61,16 +67,17 @@ from .groups import (
     state_hash,
 )
 from .hierarchy import (
+    BATTERY_DIRECTION_ROLES,
     DEVICE_KEYS,
     HOME,
     KEY_DEVICES,
+    KEY_DEVICES_GAS,
     KEY_DEVICES_WATER,
     KEY_SOURCES,
     NAME,
     PARENT,
     RATE,
     SOURCE_ROLE_NAMES,
-    SOURCE_ROLES,
     STAT,
     AssignRole,
     ChangeError,
@@ -94,6 +101,7 @@ from .hierarchy import (
     new_errors,
     plausibility,
     prefs_hash,
+    role_keys,
     source_energy_stats,
     source_kind,
     summarize,
@@ -135,12 +143,13 @@ ATTR_DOCUMENT = "document"
 ATTR_KIND = "kind"
 
 # Keys the panel may change.
-EDITABLE_KEYS = (KEY_SOURCES, KEY_DEVICES, KEY_DEVICES_WATER)
+EDITABLE_KEYS = (KEY_SOURCES, KEY_DEVICES, KEY_DEVICES_WATER, KEY_DEVICES_GAS)
 
 _OPTIONAL_TEXT = vol.Any(str, None)
 # Device changes name their list; without `kind` they change electricity.
 _KIND = vol.Optional("kind")
-# Only the kinds with devices; gas has sources only.
+# The kinds with devices; gas devices only from Home Assistant 2026.12 on
+# (`_refuse_gas` checks that).
 _KINDS = vol.In([kind.value for kind in DEVICE_KEYS])
 # Hints are on sources too, so their tab may be gas.
 _TABS = vol.In([kind.value for kind in DeviceKind])
@@ -341,7 +350,7 @@ def _runtime(hass: HomeAssistant) -> EnergyFlowMapperData:
 
 def _issues(hass: HomeAssistant, prefs: Prefs) -> list[Any]:
     """Return the issues that decide whether saving is allowed."""
-    return validate(prefs, async_stat_units(hass, prefs), UNITS)
+    return validate(prefs, async_stat_units(hass, prefs), DEVICE_UNITS)
 
 
 def _checked_issues(hass: HomeAssistant, prefs: Prefs, cache: Cache) -> list[Issue]:
@@ -373,11 +382,23 @@ async def _async_current(
 
 
 def _refuse_home_without_support(update: Mapping[str, Any]) -> None:
-    """Refuse a home meter in restored or imported sources before HA 2026.11."""
+    """Refuse what restored or imported lists hold that HA does not know.
+
+    A home meter needs 2026.11, gas devices 2026.12: an older release would
+    drop them without a word.
+    """
     if not energy_access.home_supported() and any(
         source.get("type") == "home" for source in update.get(KEY_SOURCES, [])
     ):
         raise _error("home_not_supported")
+    if update.get(KEY_DEVICES_GAS):
+        _refuse_gas(DeviceKind.GAS)
+
+
+def _refuse_gas(kind: str | None) -> None:
+    """Refuse a gas device list or change before Home Assistant 2026.12."""
+    if kind == DeviceKind.GAS and not energy_access.gas_devices_supported():
+        raise _error("gas_devices_not_supported")
 
 
 def _apply(
@@ -393,6 +414,8 @@ def _apply(
         for change in changes
     ):
         raise _error("home_not_supported")
+    for change in changes:
+        _refuse_gas(change.get("kind"))
     try:
         return apply_all(prefs, groups, changes)
     except ChangeError as err:
@@ -478,7 +501,10 @@ async def websocket_get(
     issues = _checked_issues(hass, prefs, cache)
     validation = await energy_access.async_validation(hass)
     # The meters the draft may use: of devices and sources, and free ones.
-    in_answer = sorted(meter_stats(prefs) | {c["stat"] for c in [*candidates, *water]})
+    in_answer = sorted(
+        meter_stats(prefs) | {c["stat"] for c in [*candidates, *water, *gas]}
+    )
+    gas_devices = energy_access.gas_devices_supported()
     connection.send_result(
         msg["id"],
         {
@@ -491,8 +517,17 @@ async def websocket_get(
             "gas_candidates": gas,
             "power_candidates": async_power_candidates(hass, prefs),
             "flow_candidates": async_power_candidates(hass, prefs, DeviceKind.WATER),
+            "gas_flow_candidates": (
+                async_power_candidates(hass, prefs, DeviceKind.GAS)
+                if gas_devices
+                else []
+            ),
             "issues": [issue.as_dict() for issue in issues],
             "home_supported": energy_access.home_supported(),
+            "gas_devices_supported": gas_devices,
+            # Home Assistant 2026.12: the entity part only where it tells
+            # devices with the same name apart (`ambiguousDevices`).
+            "entity_part_when_distinct": entity_part_when_distinct(),
             "ha_issues": ha_issues(prefs, validation or {}, issues),
             "child_pairs": async_child_pairs(
                 hass,
@@ -500,6 +535,7 @@ async def websocket_get(
                 {
                     DeviceKind.ELECTRICITY: [c["stat"] for c in candidates],
                     DeviceKind.WATER: [c["stat"] for c in water],
+                    DeviceKind.GAS: [c["stat"] for c in gas],
                 },
             ),
             "ignored_suggestions": runtime.suggestions.ignored(),
@@ -727,6 +763,7 @@ async def websocket_restore(
         vol.Required("type"): f"{DOMAIN}/create_integral",
         vol.Required(ATTR_POWER_ENTITY_ID): str,
         vol.Required(ATTR_NAME): str,
+        vol.Optional(ATTR_KIND): _KINDS,
     }
 )
 @require_admin
@@ -737,15 +774,23 @@ async def websocket_create_integral(
     """Create an integral helper for a power or flow sensor without meter.
 
     The helper is created at once, not on save; the panel then adds its meter
-    to the draft, in the list `kind` names.
+    to the draft, in the list `kind` names. Without `kind` a power sensor
+    makes an electricity meter and a flow sensor a water meter; a gas meter
+    is made only when asked for (a flow sensor fits both).
     """
     runtime = _runtime(hass)
     power = msg[ATTR_POWER_ENTITY_ID]
+    _refuse_gas(msg.get(ATTR_KIND))
     prefs = await energy_access.async_get_prefs(hass)
+    kinds = (
+        [DeviceKind(msg[ATTR_KIND])]
+        if ATTR_KIND in msg
+        else [DeviceKind.ELECTRICITY, DeviceKind.WATER]
+    )
     kind = next(
         (
             kind
-            for kind in DEVICE_KEYS
+            for kind in kinds
             if power in {c["stat"] for c in async_power_candidates(hass, prefs, kind)}
         ),
         None,
@@ -788,6 +833,7 @@ async def websocket_create_sum_meter(
     """
     runtime = _runtime(hass)
     kind = DeviceKind(msg[ATTR_KIND])
+    _refuse_gas(kind)
     name = msg[ATTR_NAME].strip()
     check_sum_members(hass, msg["entity_ids"], kind)
     check_rate_members(hass, msg.get("rate_entity_ids", []))
@@ -1001,11 +1047,10 @@ async def websocket_energy(
     else:
         prefs = await energy_access.async_get_prefs(hass)
     lists = {kind: prefs.get(key, []) for kind, key in DEVICE_KEYS.items()}
-    sources = source_energy_stats(prefs.get(KEY_SOURCES, []))
     connection.send_result(
         msg["id"],
         await _async_period(
-            hass, lists, sources, msg[ATTR_PERIOD], prefs.get(KEY_SOURCES, [])
+            hass, lists, prefs.get(KEY_SOURCES, []), msg[ATTR_PERIOD], with_home=True
         ),
     )
 
@@ -1013,22 +1058,28 @@ async def websocket_energy(
 async def _async_period(
     hass: HomeAssistant,
     lists: dict[DeviceKind, list[Any]],
-    sources: set[str],
+    source_list: list[Any],
     period: str,
-    home_sources: list[Any] | None = None,
+    *,
+    with_home: bool,
 ) -> dict[str, Any]:
     """Return energy, untracked values and warnings of device lists in a period.
 
-    Electricity is in kWh, water in `water_unit`; the energy of `sources` is
-    included too. With `home_sources` (the sources of the electricity list,
-    or all of them), `home` holds the home consumption and what no top-level
-    device covers; gas meters among them come in `gas_unit` if they measure
-    a volume.
+    Electricity is in kWh, water in `water_unit`; the energy of the sources
+    of `source_list` is included too. `with_home` (the sources are those of
+    the electricity list, or all of them): `home` holds the home consumption
+    and what no top-level device covers. Gas meters (sources and devices)
+    come in `gas_unit` if they measure a volume.
     """
+    sources = source_energy_stats(source_list)
     gas = source_energy_stats(
-        [s for s in home_sources or [] if source_kind(s) is DeviceKind.GAS]
+        [s for s in source_list if source_kind(s) is DeviceKind.GAS]
+    ) | {d[STAT] for d in lists.get(DeviceKind.GAS, [])}
+    stats = list(
+        dict.fromkeys(
+            d[STAT] for devices in lists.values() for d in devices if d[STAT] not in gas
+        )
     )
-    stats = list(dict.fromkeys(d[STAT] for devices in lists.values() for d in devices))
     stats += sorted(sources - gas - set(stats))
     now = dt_util.now()
     energy = await async_energy(hass, stats, period, now)
@@ -1038,6 +1089,9 @@ async def _async_period(
     minimum = {
         DeviceKind.ELECTRICITY: PLAUSIBILITY_MIN_KWH,
         DeviceKind.WATER: VolumeConverter.convert(PLAUSIBILITY_MIN_LITERS, "L", unit),
+        DeviceKind.GAS: VolumeConverter.convert(
+            PLAUSIBILITY_MIN_GAS_M3, "m³", gas_unit(hass)
+        ),
     }
     rest: dict[str, float | None] = {}
     issues: list[dict[str, Any]] = []
@@ -1061,9 +1115,9 @@ async def _async_period(
         "untracked": rest,
         "issues": issues,
     }
-    if home_sources is not None and DeviceKind.ELECTRICITY in lists:
+    if with_home and DeviceKind.ELECTRICITY in lists:
         roots = build_tree(lists[DeviceKind.ELECTRICITY])
-        home = await _async_home(hass, home_sources, energy, period, end)
+        home = await _async_home(hass, source_list, energy, period, end)
         home["untracked"] = home_untracked(roots, energy, home["value"])
         result["home"] = home
         if home["untracked"] is not None:
@@ -1161,6 +1215,7 @@ async def websocket_card(
     """
     runtime = _runtime(hass)
     kind = DeviceKind(msg[ATTR_KIND])
+    _refuse_gas(kind)
     prefs = await energy_access.async_get_prefs(hass)
     groups = clean_groups(runtime.groups.groups(), prefs)
     devices: list[Any] = prefs.get(DEVICE_KEYS[kind], [])
@@ -1168,7 +1223,7 @@ async def websocket_card(
     rows = [
         (source, role, stat)
         for source in sources
-        for key, role in SOURCE_ROLES.get(source.get("type", ""), {}).items()
+        for key, role in role_keys(source).items()
         if isinstance(stat := source.get(key), str)
     ]
     stats = {d[STAT] for d in devices} | {stat for _, _, stat in rows}
@@ -1185,6 +1240,11 @@ async def websocket_card(
             stat: i["energy_name"] if i["energy_entity_name"] else None
             for stat, i in info.items()
         },
+        (
+            {stat: i["energy_entity_name"] for stat, i in info.items()}
+            if entity_part_when_distinct()
+            else None
+        ),
     )
     result: dict[str, Any] = {
         "kind": kind,
@@ -1214,10 +1274,11 @@ async def websocket_card(
                 "stat": stat,
                 "name": source.get(NAME) or info[stat]["name"] or stat,
                 # Home Assistant's power sensor of the source, for its power
-                # now (signed for grid and battery) and for Home now.
+                # now (signed for grid and battery) and for Home now; a
+                # battery direction has its own (positive) one.
                 **(
-                    {"stat_rate": source[RATE]}
-                    if isinstance(source.get(RATE), str)
+                    {"stat_rate": rate}
+                    if isinstance(rate := _row_rate(source, role), str)
                     else {}
                 ),
             }
@@ -1235,7 +1296,9 @@ async def websocket_card(
             )
         },
         "water_unit": water_unit(hass),
+        "gas_unit": gas_unit(hass),
         "home_supported": energy_access.home_supported(),
+        "entity_part_when_distinct": entity_part_when_distinct(),
     }
     allowed = stats | {
         rate for item in (*devices, *sources) if isinstance(rate := item.get(RATE), str)
@@ -1248,11 +1311,24 @@ async def websocket_card(
         result |= await _async_period(
             hass,
             {kind: devices},
-            {stat for _, _, stat in rows},
+            sources,
             msg[ATTR_PERIOD],
-            sources if kind == DeviceKind.ELECTRICITY else None,
+            with_home=kind == DeviceKind.ELECTRICITY,
         )
     connection.send_result(msg["id"], result)
+
+
+def _row_rate(source: Mapping[str, Any], role: str) -> Any:
+    """Return the power sensor of a source row: its direction's, or the source's."""
+    key = next((k for k, r in BATTERY_DIRECTION_ROLES.items() if r == role), None)
+    if key is None:
+        return source.get(RATE)
+    config = source.get("power_config")
+    return (
+        config.get(key.replace("energy", "rate"))
+        if isinstance(config, Mapping)
+        else None
+    )
 
 
 @websocket_command(
@@ -1438,6 +1514,7 @@ async def websocket_ignore_suggestion(
 ) -> None:
     """Stop suggesting `stat` below `parent`; returns the ignored list."""
     runtime = _runtime(hass)
+    _refuse_gas(msg[ATTR_KIND])
     prefs = await energy_access.async_get_prefs(hass)
     await runtime.suggestions.async_ignore(
         {"kind": msg[ATTR_KIND], "stat": msg["stat"], "parent": msg["parent"]},

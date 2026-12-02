@@ -14,6 +14,7 @@ from . import energy_access
 from .groups import GROUP_KINDS, Group
 from .hierarchy import (
     KEY_DEVICES,
+    KEY_DEVICES_GAS,
     KEY_DEVICES_WATER,
     KEY_SOURCES,
     build_tree,
@@ -54,8 +55,8 @@ async def async_get_config_entry_diagnostics(
         "solar_places": len(runtime.solar_places.places()),
         "groups": {
             kind.value: {
-                "count": len(groups[kind.value]),
-                "max_depth": _group_depth(groups[kind.value]),
+                "count": len(groups.get(kind.value, [])),
+                "max_depth": _group_depth(groups.get(kind.value, [])),
             }
             for kind in GROUP_KINDS
         },
@@ -70,5 +71,7 @@ async def async_get_config_entry_diagnostics(
         "water_devices": len(prefs[KEY_DEVICES_WATER]),
         "tree_depth": tree_depth(build_tree(devices)),
         "water_tree_depth": tree_depth(build_tree(prefs[KEY_DEVICES_WATER])),
+        "gas_devices": len(prefs.get(KEY_DEVICES_GAS, [])),
+        "gas_tree_depth": tree_depth(build_tree(prefs.get(KEY_DEVICES_GAS, []))),
         "issues": dict(Counter(issue.code.value for issue in validate(prefs))),
     }

@@ -87,10 +87,23 @@ FLOW_TIME_UNITS: dict[str, str] = {
     UnitOfVolumeFlowRate.GALLONS_PER_HOUR: "h",
     UnitOfVolumeFlowRate.GALLONS_PER_DAY: "d",
 }
+# The flows an integral helper turns into a gas unit: gallons are no gas unit.
+GAS_FLOW_TIME_UNITS: dict[str, str] = {
+    unit: time for unit, time in FLOW_TIME_UNITS.items() if not unit.startswith("gal")
+}
 # Units of the rate sensors a meter can be created for.
 RATE_UNITS: dict[DeviceKind, frozenset[str]] = {
     DeviceKind.ELECTRICITY: POWER_UNITS,
     DeviceKind.WATER: frozenset(FLOW_TIME_UNITS),
+    DeviceKind.GAS: frozenset(GAS_FLOW_TIME_UNITS),
+}
+# The units each device list accepts. A gas meter may also count in an energy
+# unit (Home Assistant's own check allows both); free gas meters are still
+# only the sensors of the gas device class (`UNITS`).
+DEVICE_UNITS: dict[DeviceKind, frozenset[str]] = {
+    DeviceKind.ELECTRICITY: ENERGY_UNITS,
+    DeviceKind.WATER: WATER_UNITS,
+    DeviceKind.GAS: GAS_UNITS | ENERGY_UNITS,
 }
 # Device class of a meter, and of the sensor suggested as its `stat_rate`.
 METER_CLASSES: dict[DeviceKind, tuple[SensorDeviceClass, SensorDeviceClass]] = {
@@ -189,6 +202,24 @@ def _stat_type(hass: HomeAssistant, entry: er.RegistryEntry | None) -> str | Non
     return "helper" if integration.integration_type == "helper" else None
 
 
+def _ha_version() -> tuple[int, int, int]:
+    """Return Home Assistant's version; a beta counts as its release."""
+    patch = int(
+        "".join(c for c in str(PATCH_VERSION).split(".")[0] if c.isdigit()) or 0
+    )
+    return (MAJOR_VERSION, MINOR_VERSION, patch)
+
+
+@callback
+def entity_part_when_distinct() -> bool:
+    """Return True if HA adds the entity name only where it tells devices apart.
+
+    From 2026.12 (frontend #56192) devices that only share a name keep it when
+    their entity names are the same too.
+    """
+    return _ha_version()[:2] >= (2026, 12)
+
+
 @callback
 def names_with_entity() -> bool:
     """Return True if HA adds the entity name to devices that share a name.
@@ -196,10 +227,7 @@ def names_with_entity() -> bool:
     From 2026.11.2 (frontend 20261028.6) the energy dashboard names devices
     that own several meters of the same kind after device and entity.
     """
-    patch = int(
-        "".join(c for c in str(PATCH_VERSION).split(".")[0] if c.isdigit()) or 0
-    )
-    return (MAJOR_VERSION, MINOR_VERSION, patch) >= (2026, 11, 2)
+    return _ha_version() >= (2026, 11, 2)
 
 
 @callback

@@ -93,7 +93,7 @@ def test_round_trip() -> None:
         {
             "format": EXPORT_FORMAT,
             "version": 1,
-            "data": {"device_consumption_gas": []},
+            "data": {"device_consumption_heat": []},
         },
     ],
 )
@@ -125,6 +125,7 @@ GROUPS = {
         }
     ],
     "water": [],
+    "gas": [],
 }
 
 
@@ -157,7 +158,7 @@ def test_version_1_files_still_import() -> None:
     "groups",
     [
         [],
-        {"gas": []},
+        {"oil": []},
         {"electricity": {}},
         {"electricity": [1]},
         {"electricity": [{"id": "g1", "name": "x"}]},
@@ -199,7 +200,7 @@ def test_imported_groups_keep_only_their_fields() -> None:
         "data": {"groups": {"electricity": [group]}},
     }
     _, groups = parse_import(document)
-    assert groups == {"electricity": GROUPS["electricity"], "water": []}
+    assert groups == {"electricity": GROUPS["electricity"], "water": [], "gas": []}
     assert list(groups["electricity"][0]) == [
         "id",
         "name",

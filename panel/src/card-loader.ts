@@ -7,10 +7,10 @@ const VIEW_FILE = "energy-flow-mapper-card-view.js";
 
 /** Description in the card picker; the card itself has the full translations. */
 export const DESCRIPTIONS: Record<string, string> = {
-  en: "The device tree of your energy dashboard, for electricity or water, now or in a period.",
-  de: "Der Geräte-Baum deines Energie-Dashboards, für Strom oder Wasser, jetzt oder im Zeitraum.",
-  fr: "L’arbre des appareils de ton tableau de bord énergie, pour l’électricité ou l’eau, maintenant ou sur une période.",
-  it: "L’albero dei dispositivi della tua dashboard energia, per elettricità o acqua, ora o in un periodo.",
+  en: "The device tree of your energy dashboard, for electricity, water or gas, now or in a period.",
+  de: "Der Geräte-Baum deines Energie-Dashboards, für Strom, Wasser oder Gas, jetzt oder im Zeitraum.",
+  fr: "L’arbre des appareils de ton tableau de bord énergie, pour l’électricité, l’eau ou le gaz, maintenant ou sur une période.",
+  it: "L’albero dei dispositivi della tua dashboard energia, per elettricità, acqua o gas, ora o in un periodo.",
 };
 
 /** Shown in the card when the card itself cannot be loaded. */

@@ -14,16 +14,17 @@ from typing import Any
 import probatio as vol
 
 from .groups import GROUP_KINDS, Group, Groups, empty_groups, is_group
-from .hierarchy import KEY_DEVICES, KEY_DEVICES_WATER, KEY_SOURCES
+from .hierarchy import KEY_DEVICES, KEY_DEVICES_GAS, KEY_DEVICES_WATER, KEY_SOURCES
 
 EXPORT_FORMAT = "energy_flow_mapper"
 # Version 2 adds the groups (`data.groups`); version 1 files still import.
 EXPORT_VERSION = 2
 KEY_GROUPS = "groups"
 
-# Keys an export may contain. Files from 0.2.0 have no water devices; they
-# import as they are and leave the water devices alone.
-TRANSFER_KEYS = (KEY_SOURCES, KEY_DEVICES, KEY_DEVICES_WATER)
+# Keys an export may contain. Files from 0.2.0 have no water devices, files
+# before 0.12.0 (or from Home Assistant before 2026.12) no gas devices; they
+# import as they are and leave the missing lists alone.
+TRANSFER_KEYS = (KEY_SOURCES, KEY_DEVICES, KEY_DEVICES_WATER, KEY_DEVICES_GAS)
 
 _DOCUMENT_SCHEMA = vol.Schema(
     {

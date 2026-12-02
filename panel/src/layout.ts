@@ -95,7 +95,18 @@ export const HOME_PLACEHOLDER_ROLES = [...PLACEHOLDER_ROLES, "home"] as const;
 
 type PlaceholderRole = SourceRole | "battery";
 
-const INTO_HOME: SourceRole[] = ["import", "production", "discharge", "gas", "water", "consumption", "home"];
+const INTO_HOME: SourceRole[] = [
+  "import",
+  "production",
+  "discharge",
+  "gas",
+  "water",
+  "consumption",
+  "home",
+  // A battery per direction: discharging counts into Home (as discharge).
+  "to_home",
+  "to_grid",
+];
 
 export function untrackedId(stat: string): string {
   return `untracked:${stat}`;

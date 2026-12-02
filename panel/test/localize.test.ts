@@ -4,10 +4,13 @@ import {
   coverageText,
   formatEnergy,
   formatFlow,
+  formatGas,
+  formatGasFlow,
   formatNumber,
   formatPower,
   formatVolume,
   hasKey,
+  isEnergyUnit,
   LANGUAGES,
   localize,
 } from "../src/localize";
@@ -103,6 +106,20 @@ describe("formatting", () => {
     expect(formatVolume(hass("en"), 1500, "gal")).toBe("1,500 gal");
     expect(formatFlow(hass("en"), 8.333, "L")).toBe("8.33 L/min");
     expect(formatFlow(hass("en"), 37.85411784, "gal")).toBe("10 gal/min");
+  });
+
+  it("formats gas by volume or by energy, and its flow per hour", () => {
+    expect(formatGas(hass("en"), 3.5, false, "m³")).toBe("3.5 m³");
+    expect(formatGas(hass("en"), 1500, false, "ft³")).toBe("1,500 ft³");
+    expect(formatGas(hass("en"), 41, true, "m³")).toBe("41 kWh");
+    // 7 L/min are 0.42 m³/h; never in gallons.
+    expect(formatGasFlow(hass("en"), 7, "m³")).toBe("0.42 m³/h");
+    expect(formatGasFlow(hass("en"), 7, "gal")).toBe("0.42 m³/h");
+    expect(formatGasFlow(hass("en"), 28.316846592, "ft³")).toBe("60 ft³/h");
+    expect(isEnergyUnit("kWh")).toBe(true);
+    expect(isEnergyUnit("MJ")).toBe(true);
+    expect(isEnergyUnit("m³")).toBe(false);
+    expect(isEnergyUnit(null)).toBe(false);
   });
 
   it("formats power in W and kW", () => {

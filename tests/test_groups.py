@@ -54,11 +54,11 @@ def prefs(*devices: dict[str, Any], water: list[dict[str, Any]] | None = None) -
 
 def electricity(*items: Group) -> Groups:
     """Return groups holding the given electricity groups."""
-    return {"electricity": list(items), "water": []}
+    return {"electricity": list(items), "water": [], "gas": []}
 
 
 def test_empty_groups_and_groups_of() -> None:
-    assert empty_groups() == {"electricity": [], "water": []}
+    assert empty_groups() == {"electricity": [], "water": [], "gas": []}
     assert groups_of({}, DeviceKind.WATER) == []
     stored = electricity(grp("g", ["a"]))
     assert groups_of(stored, DeviceKind.ELECTRICITY) == stored["electricity"]
@@ -799,7 +799,7 @@ def test_state_hash_changes_with_groups() -> None:
     assert state_hash(base(), one) == state_hash(base(), deepcopy(one))
     assert state_hash(base(), one) != state_hash(base(), two)
     assert state_hash(base(), one) != state_hash(prefs(), one)
-    reordered = {"water": [], "electricity": one["electricity"]}
+    reordered = {"gas": [], "water": [], "electricity": one["electricity"]}
     assert state_hash(base(), one) == state_hash(base(), reordered)
 
 

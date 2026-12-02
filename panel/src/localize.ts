@@ -110,6 +110,39 @@ export function formatFlow(hass: HomeAssistant | undefined, litresPerMinute: num
   return `${formatNumber(hass, value, significant(value))} ${unit}/min`;
 }
 
+/** Energy units a gas meter may be measured in; its period value comes in kWh. */
+export const GAS_ENERGY_UNITS: readonly string[] = [
+  "mWh", "Wh", "kWh", "MWh", "GWh", "TWh", "J", "kJ", "MJ", "GJ", "cal", "kcal", "Mcal", "Gcal",
+];
+
+/** Whether a gas meter with this unit is measured by energy rather than by volume. */
+export function isEnergyUnit(unit: string | null | undefined): boolean {
+  return typeof unit === "string" && GAS_ENERGY_UNITS.includes(unit);
+}
+
+/**
+ * Format gas of a period: a meter measured by energy (`byEnergy`) in kWh,
+ * else its volume in `volumeUnit` ("m³" or "ft³", as the backend sends it).
+ */
+export function formatGas(
+  hass: HomeAssistant | undefined,
+  value: number,
+  byEnergy: boolean,
+  volumeUnit: string,
+): string {
+  return byEnergy ? formatEnergy(hass, value) : formatVolume(hass, value, volumeUnit);
+}
+
+/**
+ * Format a gas flow given in L/min per hour, as gas meters count it: m³/h,
+ * or ft³/h when gas is shown in cubic feet. Never in gallons.
+ */
+export function formatGasFlow(hass: HomeAssistant | undefined, litresPerMinute: number, volumeUnit: string): string {
+  const feet = volumeUnit === "ft³";
+  const value = (litresPerMinute * 60) / (feet ? 28.316846592 : 1000);
+  return `${formatNumber(hass, value, significant(value))} ${feet ? "ft³" : "m³"}/h`;
+}
+
 /** Decimals for about three significant digits: 1.23, 12.3, 123. */
 function significant(value: number): number {
   const abs = Math.abs(value);

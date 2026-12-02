@@ -124,6 +124,9 @@
     "values_changed": {
       "message": "I valori dei contatori di {entity_id} sono cambiati dall’anteprima. Controlla di nuovo la configurazione, poi creala."
     },
+    "gas_devices_not_supported": {
+      "message": "Questa versione di Home Assistant non ha dispositivi a gas; serve la 2026.12 o successiva."
+    },
     "home_not_supported": {
       "message": "Questa versione di Home Assistant non ha il contatore della casa; serve la 2026.11 o successiva."
     },

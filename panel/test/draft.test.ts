@@ -16,9 +16,11 @@ import {
   displayName,
   ambiguousDevices,
   homeNow,
+  isBatteryDirection,
   moveTargets,
   parsePowerConfig,
   tabKind,
+  kindField,
   powerInWatts,
   rateValue,
   sourceKind,
@@ -205,6 +207,15 @@ describe("applyChanges", () => {
     expect(applyChanges([{ stat_consumption: "a" }], [change])).toEqual([{ stat_consumption: "a" }]);
   });
 
+  it("sets the flow sensor in the gas list only", () => {
+    const change = { type: "set_rate", stat: "a", stat_rate: "sensor.a_flow", kind: "gas" } as const;
+    expect(applyChanges([{ stat_consumption: "a" }], [change], "gas")).toEqual([
+      { stat_consumption: "a", stat_rate: "sensor.a_flow" },
+    ]);
+    expect(applyChanges([{ stat_consumption: "a" }], [change], "water")).toEqual([{ stat_consumption: "a" }]);
+    expect(applyChanges([{ stat_consumption: "a" }], [change])).toEqual([{ stat_consumption: "a" }]);
+  });
+
   it("skips changes that do not fit", () => {
     const result = applyChanges(deep(), [
       { type: "add", stat: "main" },
@@ -272,6 +283,23 @@ describe("replaceChanges", () => {
       { stat_consumption: "hose", included_in_stat: "meter" },
       { stat_consumption: "meter", name: "Tap", stat_rate: "meter_flow" },
     ]);
+  });
+
+  it("names the gas list", () => {
+    const devices: Device[] = [{ stat_consumption: "boiler", name: "Boiler" }, { stat_consumption: "stove", included_in_stat: "boiler" }];
+    const changes = replaceChanges(devices, "g1", "boiler", "meter", { kind: "gas", newRate: "meter_flow" });
+    expect(changes).toEqual([
+      { type: "add", stat: "meter", parent: null, name: "Boiler", stat_rate: "meter_flow", kind: "gas" },
+      { type: "set_group", stat: "meter", group: "g1", kind: "gas" },
+      { type: "move", stat: "stove", parent: "meter", kind: "gas" },
+      { type: "remove", stat: "boiler", kind: "gas" },
+    ]);
+    expect(applyChanges(devices, changes, "gas")).toEqual([
+      { stat_consumption: "stove", included_in_stat: "meter" },
+      { stat_consumption: "meter", name: "Boiler", stat_rate: "meter_flow" },
+    ]);
+    // The electricity list is not touched.
+    expect(applyChanges(devices, changes)).toEqual(devices);
   });
 
   it("gives nothing for an unknown device or the same meter", () => {
@@ -396,6 +424,9 @@ describe("names and power", () => {
     expect(rateValue(hass, "sensor.w", "electricity")).toBe(50);
     expect(rateValue(hass, "sensor.w", "water")).toBeNull();
     expect(rateValue(hass, "sensor.lmin", "water")).toBe(2);
+    // Gas devices measure their flow like water.
+    expect(rateValue(hass, "sensor.m3h", "gas")).toBeCloseTo(10);
+    expect(rateValue(hass, "sensor.w", "gas")).toBeNull();
   });
 
   it("computes untracked consumption", () => {
@@ -452,6 +483,46 @@ describe("names and power", () => {
     expect(homeUntracked(roots, values, 80)).toBe(30);
     expect(homeUntracked(roots, new Map(), 80)).toBe(80);
     expect(homeUntracked(roots, values, null)).toBeNull();
+  });
+});
+
+describe("battery measured per direction (HA 2026.12)", () => {
+  const battery = {
+    type: "battery",
+    stat_energy_from_grid: "bat_from_grid",
+    stat_energy_from_solar: "bat_from_solar",
+    stat_energy_to_home: "bat_to_home",
+    stat_energy_to_grid: "bat_to_grid",
+    stat_rate: "net_power",
+    power_config: { stat_rate_from_grid: "from_grid_power", stat_rate_to_home: "to_home_power" },
+  } as unknown as Source;
+
+  it("shows each direction with its own power sensor, in HA's order", () => {
+    expect(sourceRows([battery]).map((r) => [r.role, r.stat, r.stat_rate])).toEqual([
+      ["from_grid", "bat_from_grid", "from_grid_power"],
+      ["from_solar", "bat_from_solar", undefined],
+      ["to_home", "bat_to_home", "to_home_power"],
+      ["to_grid", "bat_to_grid", undefined],
+    ]);
+    expect(isBatteryDirection("to_home")).toBe(true);
+    expect(isBatteryDirection("discharge")).toBe(false);
+  });
+
+  it("gives a direction's power now from its own sensor, never below 0", () => {
+    const hass = {
+      states: {
+        from_grid_power: { entity_id: "from_grid_power", state: "300", attributes: { unit_of_measurement: "W" } },
+        to_home_power: { entity_id: "to_home_power", state: "-5", attributes: { unit_of_measurement: "W" } },
+      },
+    } as unknown as HomeAssistant;
+    const [fromGrid, , toHome] = sourceRows([battery]);
+    expect(sourceNow(hass, fromGrid, "from_grid")).toBe(300);
+    expect(sourceNow(hass, toHome, "to_home")).toBe(0);
+  });
+
+  it("is not changed by removing one of its meters", () => {
+    const changed = applySourceChanges([battery], [{ type: "unassign_source", stat: "bat_to_home" }]);
+    expect(changed).toEqual([battery]);
   });
 });
 
@@ -687,6 +758,21 @@ describe("device names like Home Assistant", () => {
     expect([...ambiguousDevices(named, stats)]).toEqual(["ch1"]);
     // Without the entity name (HA before 2026.11.2) nothing collides.
     expect(ambiguousDevices([{ stat_consumption: "old" }, { stat_consumption: "ch1" }], stats).size).toBe(0);
+  });
+
+  it("adds the entity part only where it tells devices apart, as HA 2026.12 does", () => {
+    const stats = {
+      hall: { name: "a", energy_name: "Ceiling light", energy_entity_name: "Ceiling light Energy" },
+      stairs: { name: "b", energy_name: "Ceiling light", energy_entity_name: "Ceiling light Energy" },
+      total: { name: "c", energy_name: "Ceiling light", energy_entity_name: "Ceiling light Total energy" },
+    } as never;
+    const two = [{ stat_consumption: "hall" }, { stat_consumption: "stairs" }];
+    expect(ambiguousDevices(two, stats, true).size).toBe(0);
+    expect([...ambiguousDevices(two, stats)].sort()).toEqual(["hall", "stairs"]);
+    const three = [...two, { stat_consumption: "total" }];
+    expect([...ambiguousDevices(three, stats, true)].sort()).toEqual(["hall", "stairs", "total"]);
+    const named = [...two, { stat_consumption: "total", name: "Ceiling light" }];
+    expect([...ambiguousDevices(named, stats, true)].sort()).toEqual(["hall", "stairs"]);
   });
 });
 
@@ -1004,7 +1090,21 @@ describe("tabKind", () => {
   it("names the device list of a tab", () => {
     expect(tabKind("electricity")).toBe("electricity");
     expect(tabKind("water")).toBe("water");
+    // Before Home Assistant 2026.12 gas has no devices: the gas tab shows none.
     expect(tabKind("gas")).toBe("electricity");
+    expect(tabKind("gas", false)).toBe("electricity");
+  });
+
+  it("gives gas its own list where Home Assistant has gas devices", () => {
+    expect(tabKind("gas", true)).toBe("gas");
+    expect(tabKind("water", true)).toBe("water");
+    expect(tabKind("electricity", true)).toBe("electricity");
+  });
+
+  it("names the list in a change except for electricity", () => {
+    expect(kindField("electricity")).toEqual({});
+    expect(kindField("water")).toEqual({ kind: "water" });
+    expect(kindField("gas")).toEqual({ kind: "gas" });
   });
 });
 

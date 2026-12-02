@@ -19,7 +19,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
-from .hierarchy import KEY_DEVICES, KEY_DEVICES_WATER, KEY_SOURCES, prefs_hash
+from .hierarchy import (
+    KEY_DEVICES,
+    KEY_DEVICES_GAS,
+    KEY_DEVICES_WATER,
+    KEY_SOURCES,
+    prefs_hash,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,7 +49,10 @@ class PrefsChangedError(Exception):
 
 
 def _empty_prefs() -> dict[str, Any]:
-    return {KEY_SOURCES: [], KEY_DEVICES: [], KEY_DEVICES_WATER: []}
+    empty: dict[str, Any] = {KEY_SOURCES: [], KEY_DEVICES: [], KEY_DEVICES_WATER: []}
+    if gas_devices_supported():
+        empty[KEY_DEVICES_GAS] = []
+    return empty
 
 
 def _prefs(manager: Any) -> dict[str, Any]:
@@ -56,6 +65,13 @@ def unsupported_error() -> HomeAssistantError:
     """Return the error raised when the energy API does not fit."""
     return HomeAssistantError(
         translation_domain=DOMAIN, translation_key="unsupported_energy_api"
+    )
+
+
+def gas_devices_supported() -> bool:
+    """Return True if this release has gas devices (2026.12 and newer)."""
+    return "device_consumption_gas" in getattr(
+        energy_data.EnergyPreferences, "__annotations__", {}
     )
 
 
@@ -90,6 +106,7 @@ def validate(update: Mapping[str, list[Any]]) -> dict[str, Any]:
         KEY_SOURCES: energy_data.ENERGY_SOURCE_SCHEMA,
         KEY_DEVICES: device_list,
         KEY_DEVICES_WATER: device_list,
+        KEY_DEVICES_GAS: device_list,
     }
     validated: dict[str, Any] = {}
     for key, value in update.items():

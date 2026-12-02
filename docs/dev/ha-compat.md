@@ -26,6 +26,8 @@ Checked at runtime, so one release works on all supported HA versions:
 | Home meter (energy source `home`) | 2026.11 | `energy_access.home_supported()` (`HOME_SOURCE_SCHEMA` exists) |
 | Device names after their HA device | 2026.11 | `candidates.names_by_device()` |
 | Entity part for devices with several meters of the same kind | 2026.11.2 (frontend 20261028.6) | `candidates.names_with_entity()` |
+| Entity part only where it tells devices apart (frontend #56192) | 2026.12 | `candidates.entity_part_when_distinct()`, panel field `entity_part_when_distinct` |
+| Gas devices (`device_consumption_gas`) | 2026.12 | `energy_access.gas_devices_supported()` (`EnergyPreferences` has the key), panel field `gas_devices_supported`; gas changes are refused before (`gas_devices_not_supported`) |
 
 Prefer a feature check (`hasattr`) over a version number where HA offers one.
 
@@ -39,6 +41,13 @@ These are computed in `hierarchy.py` / `candidates.py` **and** in `panel/src/dra
   collision but is never changed.
 - **Power sensors of sources**: `stat_rate`, then the grid's `power_config`
   (`stat_rate`, `stat_rate_inverted`, `stat_rate_from`, `stat_rate_to`, in HA's order).
+- **Battery per direction** (2026.12): `stat_energy_from_grid`, `stat_energy_from_solar`,
+  `stat_energy_to_home`, `stat_energy_to_grid` (roles `from_grid` … `to_grid`,
+  `hierarchy.BATTERY_DIRECTION_ROLES` / `draft.BATTERY_DIRECTIONS`), each with its own
+  `power_config` sensor `stat_rate_<same>`. Home counts charging −, discharging +. Shown
+  only: no change can address these roles.
+- **Removed fields**: 2026.12 drops `cost_adjustment_day` from grid connections (schema
+  `Remove`); a new grid connection still gets it, because 2026.10/11 require it.
 - **Home meter**: at most one source of type `home`; it measures Home itself, so untracked
   consumption at Home uses it when present.
 - **Untracked consumption**: parent minus its children; a child without a value counts as 0
