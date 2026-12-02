@@ -11,20 +11,45 @@ and Home Assistant show when they offer the update.
 
 ## [Unreleased]
 
-## [0.11.1] - 2026-11-25
+## [0.12.0] - 2026-12-02
 
-> **Highlight:** a solar that feeds in at the house connection – a roof solar at the main
-> panel – no longer keeps asking where it feeds in.
+> **Highlight:** ready for Home Assistant 2026.12 – the gas tab gets **gas devices** like
+> water, a battery measured per direction shows in the diagram, and device names follow the
+> energy dashboard again. Plus: a solar that feeds in at the house connection.
 
 ### ✨ Added
 
+- **Gas devices** (Home Assistant 2026.12 and newer): the gas tab works like the water tab –
+  free gas meters, drag and drop, upstream devices, rename, remove and *Replace with …*,
+  groups and *Suggest groups*, sum meters, a flow sensor per device and *Create meter* from
+  a gas flow sensor (m³/h, ft³/min, …; never gallons), untracked consumption, warnings,
+  backups, export and import. The dashboard card can show gas too. A gas meter may count in
+  a volume (m³, ft³, …) or in an energy unit (kWh). On older Home Assistant releases the gas
+  tab stays as before: gas meters only.
+- **Batteries measured per direction** (Home Assistant 2026.12): a battery with a meter for
+  each flow – charging from the grid and from solar, discharging to the home and to the
+  grid – shows each of them as a block with its energy and its own power sensor, on the card
+  too, and Home's calculated consumption counts them. They are changed in Home Assistant's
+  energy settings for now; the panel says so.
 - **Solar at the house connection:** drag the solar block onto *Home*, or pick *At the house
   connection (not in a circuit)* in *Choose circuit…*. The block leaves the free sensors.
   Tap the solar source to see where a solar feeds in – a circuit or the house connection –
   and *Remove placement* to place it again. Hints about returned energy still show for such a
   solar: the house connection is no circuit that holds it.
 
-*Tested with Home Assistant 2026.10.4 and 2026.11.2 · minimum 2026.10.0*
+### 🔄 Changed
+
+- **Device names like Home Assistant 2026.12:** devices that only share a name – two Shelly
+  channels both called "Ceiling light" – keep that name, as the energy dashboard now does;
+  the entity part is added only where it tells them apart. Older releases keep the rule of
+  2026.11.2.
+
+### 🐛 Fixed
+
+- With Home Assistant 2026.12, a battery measured per direction was missing from the
+  diagram, and Home's calculated consumption left it out.
+
+*Tested with Home Assistant 2026.10.4, 2026.11.2 and 2026.12.0 · minimum 2026.10.0*
 
 ## [0.11.0] - 2026-11-25
 
