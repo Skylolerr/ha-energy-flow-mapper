@@ -43,6 +43,10 @@ and Home Assistant show when they offer the update.
   channels both called "Ceiling light" – keep that name, as the energy dashboard now does;
   the entity part is added only where it tells them apart. Older releases keep the rule of
   2026.11.2.
+- **Import and restore keep groups a file does not hold:** a file or backup without gas groups
+  (from 0.11, or from Home Assistant before 2026.12) leaves your gas groups as they are, like
+  it leaves the gas devices. Exports from Home Assistant before 2026.12 contain no gas keys,
+  so 0.11 can still read them.
 
 ### 🐛 Fixed
 

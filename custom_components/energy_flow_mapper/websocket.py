@@ -740,8 +740,11 @@ async def websocket_restore(
                     "restore_invalid",
                 )
         # Groups are restored as stored; a backup from before groups existed
-        # (or one that did not touch them) leaves the groups alone.
+        # (or one that did not touch them) leaves the groups alone, and one
+        # from before gas groups (0.11) leaves the gas groups alone.
         restored = backup.get("groups")
+        if restored is not None:
+            restored = runtime.groups.groups() | restored
         new_groups = groups
         groups_changed = restored is not None and restored != runtime.groups.groups()
         if restored is not None and groups_changed:
@@ -1060,17 +1063,24 @@ async def websocket_energy(
     )
 
 
-def _gas_by_energy(hass: HomeAssistant, devices: list[Any]) -> dict[str, bool]:
+async def _async_gas_by_energy(
+    hass: HomeAssistant, devices: list[Any]
+) -> dict[str, bool]:
     """Return whether each gas meter counts energy (kWh) rather than volume.
 
-    Read from the entity's unit; a statistic without an entity is left out.
+    Read from the statistic's unit as the panel reads it: the entity's state
+    or registry entry, or the recorder's metadata of an external statistic (a
+    utility portal). A meter whose unit is not known is left out.
     """
-    found: dict[str, bool] = {}
-    for device in devices:
-        state = hass.states.get(device[STAT])
-        if state is not None and (unit := state.attributes.get("unit_of_measurement")):
-            found[device[STAT]] = unit in ENERGY_UNITS
-    return found
+    stats = [device[STAT] for device in devices]
+    external = await async_external_statistics(
+        hass, {stat for stat in stats if not valid_entity_id(stat)}
+    )
+    return {
+        stat: unit in ENERGY_UNITS
+        for stat in stats
+        if (unit := async_stat_info(hass, stat, external)["unit"])
+    }
 
 
 async def _async_period(
@@ -1117,7 +1127,7 @@ async def _async_period(
         roots = build_tree(devices)
         # Gas in m³ minus gas in kWh means nothing: such parents get neither.
         mixed = (
-            mixed_unit_parents(roots, _gas_by_energy(hass, devices))
+            mixed_unit_parents(roots, await _async_gas_by_energy(hass, devices))
             if kind is DeviceKind.GAS
             else set()
         )
@@ -1292,6 +1302,9 @@ async def websocket_card(
                 "stat_rate": device.get(RATE),
                 "area": info[device[STAT]]["area_name"],
                 "stat_type": info[device[STAT]]["stat_type"],
+                # A gas meter counts m³ or kWh; the card cannot read the unit
+                # of an external statistic itself.
+                "unit": info[device[STAT]]["unit"],
             }
             for device in devices
         ],
@@ -1301,6 +1314,7 @@ async def websocket_card(
                 "role": role,
                 "stat": stat,
                 "name": source.get(NAME) or info[stat]["name"] or stat,
+                "unit": info[stat]["unit"],
                 # Home Assistant's power sensor of the source, for its power
                 # now (signed for grid and battery) and for Home now; a
                 # battery direction has its own (positive) one.
@@ -1380,26 +1394,45 @@ async def websocket_export(
         backup = runtime.backups.get(msg[ATTR_BACKUP_ID])
         if backup is None:
             raise _error("backup_not_found", backup_id=msg[ATTR_BACKUP_ID])
-        document = build_export(backup["data"], exported, backup, backup.get("groups"))
+        document = build_export(
+            backup["data"], exported, backup, _exported_groups(backup.get("groups"))
+        )
     else:
         prefs = await energy_access.async_get_prefs(hass)
         document = build_export(
-            prefs, exported, None, clean_groups(runtime.groups.groups(), prefs)
+            prefs,
+            exported,
+            None,
+            _exported_groups(clean_groups(runtime.groups.groups(), prefs)),
         )
     connection.send_result(msg["id"], document)
 
 
+def _exported_groups(groups: Groups | None) -> Groups | None:
+    """Return the groups to export: before 2026.12 without the (empty) gas kind.
+
+    0.11 refuses files with unknown keys; a file without gas groups stays
+    readable after going back to it.
+    """
+    if groups is None or energy_access.gas_devices_supported():
+        return groups
+    return {kind: entries for kind, entries in groups.items() if kind != DeviceKind.GAS}
+
+
 def _imported(
-    prefs: Prefs, document: Any
+    prefs: Prefs, groups: Groups, document: Any
 ) -> tuple[dict[str, Any], dict[str, Any], Groups | None]:
     """Return the preferences with an import applied, the changed lists and groups.
 
-    The groups are the imported ones as given, or None for a file without any.
+    The groups are the imported ones, with `groups` for a kind the file does
+    not hold, or None for a file without any.
     """
     try:
         data, imported_groups = parse_import(document)
     except InvalidImportError as err:
         raise _error("invalid_import", error=str(err)) from err
+    if imported_groups is not None:
+        imported_groups = groups | imported_groups
     update = {key: value for key, value in data.items() if prefs.get(key) != value}
     _refuse_home_without_support(update)
     return dict(prefs) | update, update, imported_groups
@@ -1439,7 +1472,7 @@ async def websocket_import_check(
     """
     runtime = _runtime(hass)
     prefs, groups = await _async_current(hass, runtime, msg[ATTR_BASE_HASH])
-    new, update, imported_groups = _imported(prefs, msg[ATTR_DOCUMENT])
+    new, update, imported_groups = _imported(prefs, groups, msg[ATTR_DOCUMENT])
     # A file is not checked like a draft: its lists may be malformed, so
     # Home Assistant's schemas come first and the hierarchy only after them.
     rejected = energy_access.schema_error(update)
@@ -1482,7 +1515,7 @@ async def websocket_import(
     runtime = _runtime(hass)
     async with runtime.lock:
         prefs, groups = await _async_current(hass, runtime, msg[ATTR_BASE_HASH])
-        new, update, imported_groups = _imported(prefs, msg[ATTR_DOCUMENT])
+        new, update, imported_groups = _imported(prefs, groups, msg[ATTR_DOCUMENT])
         energy_access.validate(update)
         groups_changed = _imported_groups_change(runtime, new, imported_groups)
         _refuse_errors(new_errors(_issues(hass, prefs), _issues(hass, new)))

@@ -54,6 +54,7 @@ import {
   formatVolume,
   haIssueText,
   hasKey,
+  gasSumKind,
   isEnergyUnit,
   localize,
   type StringKey,
@@ -81,6 +82,8 @@ export interface CardDevice {
   area: string | null;
   /** A kind of helper, an external statistic, or null for a device's sensor. */
   stat_type?: StatType | null;
+  /** The statistic's unit (gas: m³ or kWh), also of an external statistic. */
+  unit?: string | null;
 }
 
 export interface CardSource {
@@ -90,6 +93,8 @@ export interface CardSource {
   name: string;
   /** Home Assistant's power sensor of the source, for its power now and Home now. */
   stat_rate?: string;
+  /** The statistic's unit (gas: m³ or kWh), also of an external statistic. */
+  unit?: string | null;
 }
 
 /** Answer of `energy_flow_mapper/card`; period values only with a period. */
@@ -349,24 +354,26 @@ export class EnergyFlowMapperCardView extends LitElement {
     >`;
   }
 
-  /** A value of the card's kind and period; `stat` is the meter it belongs to (gas: by energy or volume). */
-  _format(value: number, stat?: string): string {
+  /**
+   * A value of the card's kind and period; `stat` is the meter it belongs to
+   * (gas: by energy or volume), `members` the devices a group's value adds up.
+   */
+  _format(value: number, stat?: string, members?: string[]): string {
     const kind = this.config?.kind;
     if (kind === "gas") {
-      const unitOf = (entity: string) => this.hass?.states[entity]?.attributes.unit_of_measurement;
-      const units = (this._data?.devices ?? []).map((d) => unitOf(d.stat)).filter((u): u is string => !!u);
-      const meter =
-        stat !== undefined &&
-        [...(this._data?.devices ?? []), ...(this._data?.sources ?? [])].some((m) => m.stat === stat);
-      if (this.config?.period !== "now" && !meter && units.some(isEnergyUnit) && units.some((u) => !isEnergyUnit(u))) {
-        // A group's sum of m³ and kWh.
-        return "–";
-      }
       const sent = this._data?.gas_unit;
       const unit = sent && !isEnergyUnit(sent) ? sent : this.hass?.config?.unit_system?.volume === "gal" ? "ft³" : "m³";
-      return this.config?.period === "now"
-        ? formatGasFlow(this.hass, value, unit)
-        : formatGas(this.hass, value, this._gasByEnergy(stat), unit);
+      if (this.config?.period === "now") {
+        return formatGasFlow(this.hass, value, unit);
+      }
+      const own = stat === undefined ? undefined : this._unitOf(stat);
+      const meter = stat !== undefined && this._meters().some((m) => m.stat === stat);
+      const sum = own || meter ? null : gasSumKind(this._gasSummed(members).map((s) => this._unitOf(s)));
+      if (sum === "mixed") {
+        // A sum of m³ and kWh.
+        return "–";
+      }
+      return formatGas(this.hass, value, own ? isEnergyUnit(own) : sum === "energy", unit);
     }
     const water = kind === "water";
     const unit = this._data?.water_unit ?? "L";
@@ -376,18 +383,32 @@ export class EnergyFlowMapperCardView extends LitElement {
     return water ? formatVolume(this.hass, value, unit) : formatEnergy(this.hass, value);
   }
 
+  /** The card's devices and sources. */
+  private _meters(): (CardDevice | CardSource)[] {
+    return [...(this._data?.devices ?? []), ...(this._data?.sources ?? [])];
+  }
+
   /**
-   * Whether gas of the period is in kWh: the meter `stat` has an energy unit;
-   * without a meter (a group, Home), when every gas device has one.
+   * The unit of a meter: as the backend sends it (an external statistic has
+   * no state), else its entity's.
    */
-  private _gasByEnergy(stat?: string): boolean {
-    const unitOf = (entity: string) => this.hass?.states[entity]?.attributes.unit_of_measurement;
-    const unit = stat === undefined ? undefined : unitOf(stat);
-    if (unit) {
-      return isEnergyUnit(unit);
+  private _unitOf(stat: string): string | undefined {
+    return (
+      this._meters().find((m) => m.stat === stat)?.unit ?? this.hass?.states[stat]?.attributes.unit_of_measurement
+    );
+  }
+
+  /**
+   * The gas meters a value without its own meter adds up: `members` (a
+   * group's devices), else what Home measures (the gas sources), else the
+   * gas devices.
+   */
+  private _gasSummed(members?: string[]): string[] {
+    if (members) {
+      return members;
     }
-    const devices = this._data?.devices ?? [];
-    return devices.length > 0 && devices.every((d) => isEnergyUnit(unitOf(d.stat)));
+    const sources = (this._data?.sources ?? []).filter((s) => s.type === "gas").map((s) => s.stat);
+    return sources.length ? sources : (this._data?.devices ?? []).map((d) => d.stat);
   }
 
   /** The header text; an empty title hides the whole header. */
@@ -513,8 +534,7 @@ export class EnergyFlowMapperCardView extends LitElement {
     const rest = untracked(roots, values);
     if (config.kind === "gas" && config.period !== "now") {
       // m³ minus kWh means nothing (as the panel).
-      const unitOf = (stat: string) => this.hass?.states[stat]?.attributes.unit_of_measurement;
-      for (const stat of mixedUnitParents(roots, (s) => (unitOf(s) ? isEnergyUnit(unitOf(s)) : null))) {
+      for (const stat of mixedUnitParents(roots, (s) => (this._unitOf(s) ? isEnergyUnit(this._unitOf(s)) : null))) {
         rest.set(stat, null);
       }
     }
@@ -716,7 +736,7 @@ export class EnergyFlowMapperCardView extends LitElement {
   private _renderGroup(block: Block, style: string, value: number | null, groups: Group[]): TemplateResult {
     const group = block.group!;
     const collapsed = this._collapsed.has(block.id);
-    const valueText = value === null ? null : this._format(value);
+    const valueText = value === null ? null : this._format(value, undefined, groupDevices(groups, group.id));
     const toggle = () => this._toggle(block.id);
     return html`<div
       class="block group ${collapsed ? "collapsed" : "header"}"

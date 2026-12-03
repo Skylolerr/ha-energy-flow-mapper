@@ -13,7 +13,7 @@ from typing import Any
 
 import probatio as vol
 
-from .groups import GROUP_KINDS, Group, Groups, empty_groups, is_group
+from .groups import GROUP_KINDS, Group, Groups, is_group
 from .hierarchy import KEY_DEVICES, KEY_DEVICES_GAS, KEY_DEVICES_WATER, KEY_SOURCES
 
 EXPORT_FORMAT = "energy_flow_mapper"
@@ -83,9 +83,10 @@ def build_export(
 def parse_import(document: Any) -> tuple[dict[str, list[Any]], Groups | None]:
     """Return the lists and the groups of an export document.
 
-    The groups are None for a file without any (version 1); a kind missing from
-    a file with groups has none. Raises InvalidImportError when it is not a
-    supported export.
+    The groups are None for a file without any (version 1), else only the kinds
+    the file holds: a kind missing from it (gas in a file of 0.11, or of
+    Home Assistant before 2026.12) keeps its groups, like a missing list keeps
+    its devices. Raises InvalidImportError when it is not a supported export.
     """
     try:
         valid = _DOCUMENT_SCHEMA(document)
@@ -97,7 +98,7 @@ def parse_import(document: Any) -> tuple[dict[str, list[Any]], Groups | None]:
         return data, None
     if valid["version"] < 2:
         raise InvalidImportError("groups need an export of version 2")
-    groups = empty_groups()
+    groups: Groups = {}
     for kind, entries in raw.items():
         if not all(is_group(entry) for entry in entries):
             raise InvalidImportError(f"invalid {kind} groups")

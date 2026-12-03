@@ -140,7 +140,24 @@ export function formatGas(
 export function formatGasFlow(hass: HomeAssistant | undefined, litresPerMinute: number, volumeUnit: string): string {
   const feet = volumeUnit === "ft³";
   const value = (litresPerMinute * 60) / (feet ? 28.316846592 : 1000);
-  return `${formatNumber(hass, value, significant(value))} ${feet ? "ft³" : "m³"}/h`;
+  // A pilot flame's 0.003 m³/h must not read as 0.
+  const small = value !== 0 && Math.abs(value) < 0.1;
+  return `${formatNumber(hass, value, small ? 3 : significant(value))} ${feet ? "ft³" : "m³"}/h`;
+}
+
+/**
+ * How a gas value summed over meters with these units is shown: in kWh
+ * ("energy") when every known unit is an energy, by volume ("volume") when
+ * none is, and not at all ("mixed") when m³ and kWh would be added up.
+ * Unknown units do not count.
+ */
+export function gasSumKind(units: readonly (string | null | undefined)[]): "energy" | "volume" | "mixed" {
+  const known = units.filter((u): u is string => !!u);
+  const energy = known.filter(isEnergyUnit).length;
+  if (energy === 0) {
+    return "volume";
+  }
+  return energy === known.length ? "energy" : "mixed";
 }
 
 /** Decimals for about three significant digits: 1.23, 12.3, 123. */

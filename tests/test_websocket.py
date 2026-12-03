@@ -773,6 +773,7 @@ async def test_card_for_every_user(
         "stat_rate": "sensor.main_power",
         "area": None,
         "stat_type": None,
+        "unit": "kWh",
     }
     assert devices["sensor.kitchen_energy"]["parent"] == "sensor.main_energy"
     assert devices["sensor.kitchen_energy"]["area"] == "Kitchen"
@@ -838,6 +839,7 @@ async def test_card_water_in_a_period(
             "role": "water",
             "stat": "sensor.water_meter",
             "name": "Main water",
+            "unit": "m³",
         }
     ]
     assert result["period"] == "week"
@@ -1452,7 +1454,12 @@ async def test_export_current_and_backup(
         "device_consumption": ENERGY_PREFS["device_consumption"],
         "device_consumption_water": [],
         **({"device_consumption_gas": []} if HA_GAS_DEVICES else {}),
-        "groups": {"electricity": [], "water": [], "gas": []},
+        # Gas groups only from 2026.12 on (0.11 can read older exports).
+        "groups": {
+            "electricity": [],
+            "water": [],
+            **({"gas": []} if HA_GAS_DEVICES else {}),
+        },
     }
 
     base_hash = await current_hash(hass_ws_client, hass)
@@ -2752,7 +2759,13 @@ async def test_export_contains_groups(
         hass_ws_client, hass, type=f"{DOMAIN}/export", backup_id=saved["backup_id"]
     )
     data = response["result"]["data"]
-    assert data == {"groups": {"electricity": [], "water": [], "gas": []}}
+    assert data == {
+        "groups": {
+            "electricity": [],
+            "water": [],
+            **({"gas": []} if HA_GAS_DEVICES else {}),
+        }
+    }
 
 
 def _document(version: int, **data: Any) -> dict[str, Any]:

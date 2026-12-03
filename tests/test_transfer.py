@@ -135,13 +135,14 @@ def test_export_carries_groups() -> None:
     assert EXPORT_VERSION == 2
     assert document["data"]["groups"] == GROUPS
     assert parse_import(document) == ({"device_consumption": DEVICES}, GROUPS)
-    # Groups alone are a valid file; a missing kind means no groups of it.
+    # Groups alone are a valid file; a kind missing from it is left out (the
+    # import keeps the current groups of that kind).
     only = {
         "format": EXPORT_FORMAT,
         "version": 2,
         "data": {"groups": {"electricity": GROUPS["electricity"]}},
     }
-    assert parse_import(only) == ({}, GROUPS)
+    assert parse_import(only) == ({}, {"electricity": GROUPS["electricity"]})
 
 
 def test_version_1_files_still_import() -> None:
@@ -200,7 +201,7 @@ def test_imported_groups_keep_only_their_fields() -> None:
         "data": {"groups": {"electricity": [group]}},
     }
     _, groups = parse_import(document)
-    assert groups == {"electricity": GROUPS["electricity"], "water": [], "gas": []}
+    assert groups == {"electricity": GROUPS["electricity"]}
     assert list(groups["electricity"][0]) == [
         "id",
         "name",

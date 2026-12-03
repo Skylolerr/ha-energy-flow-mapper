@@ -769,13 +769,15 @@ source when they differ by more than 0.5 kWh or 15 %, whichever is larger.
 - **Restore:** *Undo last save* restores the newest backup, *Backups* → *Restore* any of
   them, groups included. The current settings are backed up first.
 - **Export:** *Backups* → *Export current settings* downloads the energy sources,
-  devices, water devices and groups as a JSON file; *Export* next to a backup downloads
-  that backup. Keep it wherever you like.
+  devices, water devices, gas devices (Home Assistant 2026.12 or newer) and groups as a
+  JSON file; *Export* next to a backup downloads that backup. Keep it wherever you like.
 - **Import:** *Backups* → *Import from file …* reads such a file, checks it like a draft
   (including what Home Assistant itself would reject) and shows the list of changes
   before anything is written. Only files exported by Energy Flow Mapper are accepted;
-  files from 0.2.0 (without water devices) leave the water devices as they are, and files
-  from before 0.9.0 (without groups) leave the groups as they are.
+  files from 0.2.0 (without water devices) leave the water devices as they are, files
+  from before 0.9.0 (without groups) leave the groups as they are, and files without gas
+  devices or gas groups (before 0.12.0, or from Home Assistant before 2026.12) leave those
+  as they are.
 - **Removal:** the backups and the groups are deleted with the integration; exported
   files stay.
 

@@ -406,16 +406,170 @@ async def test_mixed_gas_units_give_no_untracked_value(
     ]
 
 
-async def test_gas_by_energy_reads_the_entity_unit(hass: HomeAssistant) -> None:
-    """KWh is energy, m³ volume; a statistic without entity or unit is left out."""
+async def test_gas_by_energy_reads_the_statistic_unit(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Energy (kWh) or volume (m³), read like the panel: state, registry, recorder.
+
+    An external statistic (a utility portal) has its unit in the recorder's
+    metadata; one without a known unit is left out.
+    """
     hass.states.async_set("sensor.heater", "1", {"unit_of_measurement": "kWh"})
     hass.states.async_set("sensor.stove", "1", {"unit_of_measurement": "m³"})
     hass.states.async_set("sensor.no_unit", "1", {})
+    _meter(hass, "sensor.restarting", device_class="energy", unit="kWh")
+    hass.states.async_remove("sensor.restarting")
+
+    async def external(_hass: HomeAssistant, ids: Any = None) -> dict[str, Any]:
+        return {"portal:boiler": {"statistics_unit_of_measurement": "kWh"}}
+
+    monkeypatch.setattr(websocket_module, "async_external_statistics", external)
     devices = [
         {"stat_consumption": stat}
-        for stat in ("sensor.heater", "sensor.stove", "sensor.no_unit", "test:portal")
+        for stat in (
+            "sensor.heater",
+            "sensor.stove",
+            "sensor.no_unit",
+            "sensor.restarting",
+            "portal:boiler",
+            "portal:unknown",
+        )
     ]
-    assert websocket_module._gas_by_energy(hass, devices) == {
+    assert await websocket_module._async_gas_by_energy(hass, devices) == {
         "sensor.heater": True,
         "sensor.stove": False,
+        "sensor.restarting": True,
+        "portal:boiler": True,
     }
+
+
+@needs_gas_devices
+@pytest.mark.usefixtures("loaded_entry")
+async def test_card_sends_the_unit_of_each_meter(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    """The card reads m³ or kWh from the answer: a portal statistic has no state."""
+    _meter(hass, "sensor.boiler_gas", device_class="gas", unit="m³")
+    base_hash = await current_hash(hass_ws_client, hass)
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/save",
+        base_hash=base_hash,
+        changes=[
+            {"type": "add", "stat": "sensor.boiler_gas", "kind": "gas"},
+            {"type": "assign_source", "role": "gas", "stat": "sensor.gas_meter"},
+        ],
+    )
+    assert response["success"], response
+    response = await send(hass_ws_client, hass, type=f"{DOMAIN}/card", kind="gas")
+    card = response["result"]
+    assert [(d["stat"], d["unit"]) for d in card["devices"]] == [
+        ("sensor.boiler_gas", "m³")
+    ]
+    assert [(s["stat"], s["unit"]) for s in card["sources"]] == [
+        ("sensor.gas_meter", "m³")
+    ]
+
+
+GAS_TREE = [
+    {"type": "add", "stat": "sensor.house_gas", "kind": "gas"},
+    {
+        "type": "add",
+        "stat": "sensor.boiler_gas",
+        "kind": "gas",
+        "parent": "sensor.house_gas",
+    },
+    {
+        "type": "create_group",
+        "kind": "gas",
+        "id": "g1",
+        "name": "Kitchen",
+        "parent": "sensor.house_gas",
+        "members": ["sensor.boiler_gas"],
+        "groups": [],
+    },
+]
+
+
+async def _gas_tree(hass: HomeAssistant, hass_ws_client: WebSocketGenerator) -> None:
+    _meter(hass, "sensor.house_gas", device_class="gas", unit="m³")
+    _meter(hass, "sensor.boiler_gas", device_class="gas", unit="m³")
+    base_hash = await current_hash(hass_ws_client, hass)
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/save",
+        base_hash=base_hash,
+        changes=GAS_TREE,
+    )
+    assert response["success"], response
+
+
+@needs_gas_devices
+@pytest.mark.usefixtures("loaded_entry")
+async def test_import_of_an_older_file_keeps_the_gas_groups(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    """A file without gas (0.11, or 2026.11) leaves gas devices and groups alone."""
+    await _gas_tree(hass, hass_ws_client)
+    prefs = await energy_access.async_get_prefs(hass)
+    document = {
+        "format": "energy_flow_mapper",
+        "version": 2,
+        "data": {
+            "device_consumption": prefs["device_consumption"][:-1],
+            "groups": {"electricity": [], "water": []},
+        },
+    }
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/import",
+        document=document,
+        base_hash=await current_hash(hass_ws_client, hass),
+    )
+    assert response["success"], response
+    result = (await send(hass_ws_client, hass, type=f"{DOMAIN}/get"))["result"]
+    assert len(result["prefs"]["device_consumption_gas"]) == 2
+    assert [g["id"] for g in result["groups"]["gas"]] == ["g1"]
+
+
+@needs_gas_devices
+async def test_restore_of_an_older_backup_keeps_the_gas_groups(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """A backup from before 0.12 has no gas groups: they stay as they are."""
+    prefs = await energy_access.async_get_prefs(hass)
+    old_id = await loaded_entry.runtime_data.backups.async_add(
+        {"device_consumption": prefs["device_consumption"][:-1]},
+        None,
+        None,
+        {"removed": 1},
+        {"electricity": [], "water": []},
+    )
+    await _gas_tree(hass, hass_ws_client)
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/restore",
+        backup_id=old_id,
+        base_hash=await current_hash(hass_ws_client, hass),
+    )
+    assert response["success"], response
+    result = (await send(hass_ws_client, hass, type=f"{DOMAIN}/get"))["result"]
+    assert len(result["prefs"]["device_consumption_gas"]) == 2
+    assert [g["id"] for g in result["groups"]["gas"]] == ["g1"]
+
+
+@pytest.mark.skipif(HA_GAS_DEVICES, reason="the settings have the gas list here")
+@pytest.mark.usefixtures("loaded_entry")
+async def test_export_without_gas_devices_has_no_gas(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> None:
+    """Before 2026.12 an export holds no gas keys, so 0.11 can read it too."""
+    document = (await send(hass_ws_client, hass, type=f"{DOMAIN}/export"))["result"]
+    assert "device_consumption_gas" not in document["data"]
+    assert list(document["data"]["groups"]) == ["electricity", "water"]

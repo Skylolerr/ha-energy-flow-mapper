@@ -78,6 +78,7 @@ import {
   formatVolume,
   haIssueText,
   hasKey,
+  gasSumKind,
   isEnergyUnit,
   localize,
   type StringKey,
@@ -874,16 +875,18 @@ export class EnergyFlowMapperPanel extends LitElement {
   }
 
   /**
-   * Whether gas of a period is shown in kWh: the meter `stat` is measured by
-   * energy; without a meter (a group, Home), when every gas device is.
+   * The gas meters a value without its own meter adds up: `members` (a
+   * group's devices), else what Home measures (the gas sources), else the
+   * gas devices.
    */
-  private _gasByEnergy(stat?: string): boolean {
-    const unit = stat === undefined ? undefined : this._info(stat)?.unit;
-    if (unit) {
-      return isEnergyUnit(unit);
+  private _gasSummed(members?: string[]): string[] {
+    if (members) {
+      return members;
     }
-    const devices = this.draftOf("gas");
-    return devices.length > 0 && devices.every((d) => isEnergyUnit(this._info(d.stat_consumption)?.unit));
+    const sources = this.draftSources
+      .filter((s) => s.type === "gas" && typeof s.stat_energy_from === "string")
+      .map((s) => s.stat_energy_from!);
+    return sources.length ? sources : this.draftOf("gas").map((d) => d.stat_consumption);
   }
 
   /**
@@ -900,16 +903,11 @@ export class EnergyFlowMapperPanel extends LitElement {
     });
   }
 
-  /** Whether the gas devices count in both volumes and energies (a sum of them means nothing). */
-  private _gasUnitsMixed(): boolean {
-    const units = this.draftOf("gas")
-      .map((d) => this._info(d.stat_consumption)?.unit)
-      .filter((u): u is string => !!u);
-    return units.some(isEnergyUnit) && units.some((u) => !isEnergyUnit(u));
-  }
-
-  /** Format a value of `_values` for the current period and tab; `stat` is the meter it belongs to. */
-  _formatValue(value: number, stat?: string): string {
+  /**
+   * Format a value of `_values` for the current period and tab; `stat` is the
+   * meter it belongs to, `members` the devices a group's value adds up.
+   */
+  _formatValue(value: number, stat?: string, members?: string[]): string {
     const kind = this._deviceKind();
     if (kind === "water") {
       return this._period === "now"
@@ -917,17 +915,20 @@ export class EnergyFlowMapperPanel extends LitElement {
         : formatVolume(this.hass, value, this._waterUnit());
     }
     if (kind === "gas") {
+      if (this._period === "now") {
+        return formatGasFlow(this.hass, value, this._gasUnit());
+      }
+      const own = stat === undefined ? undefined : this._info(stat)?.unit;
       const meter =
         stat !== undefined &&
         (this.draftOf("gas").some((d) => d.stat_consumption === stat) ||
           this.draftSources.some((source) => source.stat_energy_from === stat));
-      if (this._period !== "now" && !meter && this._gasUnitsMixed()) {
-        // A group's sum of m³ and kWh.
+      const sum = own || meter ? null : gasSumKind(this._gasSummed(members).map((s) => this._info(s)?.unit));
+      if (sum === "mixed") {
+        // A sum of m³ and kWh.
         return "–";
       }
-      return this._period === "now"
-        ? formatGasFlow(this.hass, value, this._gasUnit())
-        : formatGas(this.hass, value, this._gasByEnergy(stat), this._gasUnit());
+      return formatGas(this.hass, value, own ? isEnergyUnit(own) : sum === "energy", this._gasUnit());
     }
     return this._period === "now" ? formatPower(this.hass, value) : formatEnergy(this.hass, value);
   }
@@ -3276,7 +3277,8 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (block.kind === "group") {
       // A collapsed group: its devices and value; the header of a frame: its value.
       const value = flows.get(block.id) ?? null;
-      const valueText = value === null ? null : this._formatValue(value);
+      const valueText =
+        value === null ? null : this._formatValue(value, undefined, groupDevices(this._groups, block.group!.id));
       const lines = this._collapsed.has(block.id) ? [this._devicesText(block.group!.id), valueText] : [valueText];
       return {
         block,
@@ -4144,6 +4146,11 @@ export class EnergyFlowMapperPanel extends LitElement {
   private _gasValueText(stat: string): string | null {
     if (this._period === "now") {
       const rate = this.draftSources.find((s) => s.type === "gas" && s.stat_energy_from === stat)?.stat_rate;
+      if (this._hasDevices() && typeof rate === "string" && this.hass) {
+        // With gas devices: in the same m³/h (ft³/h) as they are.
+        const flow = rateValue(this.hass, rate, "gas");
+        return flow === null ? null : formatGasFlow(this.hass, flow, this._gasUnit());
+      }
       const state = typeof rate === "string" ? this.hass?.states[rate] : undefined;
       const value = state ? Number(state.state) : NaN;
       return state && state.state !== "" && Number.isFinite(value)
@@ -4321,7 +4328,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     const group = block.group!;
     const id = block.id;
     const collapsed = this._collapsed.has(id);
-    const valueText = value === null ? null : this._formatValue(value);
+    const valueText = value === null ? null : this._formatValue(value, undefined, groupDevices(this._groups, group.id));
     const handlers = this._dragHandlers(id);
     return html`<div
       class="block group ${collapsed ? "collapsed" : "header"} ${this._multi.has(id) ? "multi" : ""} ${this._dropTarget ===
