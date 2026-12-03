@@ -11,7 +11,7 @@ and Home Assistant show when they offer the update.
 
 ## [Unreleased]
 
-## [0.12.0] - 2026-12-02
+## [0.12.0] - 2026-12-03
 
 > **Highlight:** ready for Home Assistant 2026.12 – the gas tab gets **gas devices** like
 > water, a battery measured per direction shows in the diagram, and device names follow the
