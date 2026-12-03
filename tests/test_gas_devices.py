@@ -17,6 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.energy_flow_mapper import energy_access
+from custom_components.energy_flow_mapper import websocket as websocket_module
 from custom_components.energy_flow_mapper.const import DOMAIN
 
 from .common import HA_GAS_DEVICES, MockConfigEntry, WebSocketGenerator
@@ -403,3 +404,18 @@ async def test_mixed_gas_units_give_no_untracked_value(
     assert [(i["code"], i["stat"]) for i in result["issues"] if i["kind"] == "gas"] == [
         ("children_exceed_parent", "sensor.stove_gas")
     ]
+
+
+async def test_gas_by_energy_reads_the_entity_unit(hass: HomeAssistant) -> None:
+    """KWh is energy, m³ volume; a statistic without entity or unit is left out."""
+    hass.states.async_set("sensor.heater", "1", {"unit_of_measurement": "kWh"})
+    hass.states.async_set("sensor.stove", "1", {"unit_of_measurement": "m³"})
+    hass.states.async_set("sensor.no_unit", "1", {})
+    devices = [
+        {"stat_consumption": stat}
+        for stat in ("sensor.heater", "sensor.stove", "sensor.no_unit", "test:portal")
+    ]
+    assert websocket_module._gas_by_energy(hass, devices) == {
+        "sensor.heater": True,
+        "sensor.stove": False,
+    }
