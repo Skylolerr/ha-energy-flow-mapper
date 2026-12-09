@@ -218,7 +218,7 @@ with the integration; there is no resource to add. In YAML:
 
 ```yaml
 type: custom:energy-flow-mapper-card
-kind: electricity      # or water
+kind: electricity      # water, or gas (Home Assistant 2026.12 and newer)
 period: today          # now, today, week or month
 root: sensor.kitchen_energy   # optional: only this device (or group:<id>) and everything below it
 title: Kitchen         # optional; an empty title hides the header
