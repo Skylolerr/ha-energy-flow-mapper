@@ -227,7 +227,23 @@ show_sources: true     # sources before Home (not with root)
 show_untracked: true   # blocks for untracked consumption
 show_coverage: false   # "72% covered by devices" at Home (electricity, off by default)
 show_types: false      # small mark on helpers and external statistics (off by default)
+colors:                # optional: own colors; unset ones follow the theme
+  devices: teal
+  background: "#1e2a33"
+source_colors:         # optional: grid_import, grid_export, solar, battery_charge,
+  solar: amber         #   battery_discharge, water, gas
 ```
+
+**Colors.** Without colors the card follows your Home Assistant theme, as before. To
+match a dashboard, pick colors in the editor under *Colors* (devices, groups, block
+background, block border, text) and *Source colors*. A theme color name such as `teal`,
+`amber` or `primary` follows light and dark mode; an own color such as `#3a7bd5` or
+`rgb(58, 123, 213)` stays as it is. An emptied field goes back to the theme color, and a
+value that is no color is ignored. Themes and card-mod can set the same colors for all
+cards: `--efm-device-color`, `--efm-group-color`, `--efm-block-background`,
+`--efm-block-border`, `--efm-text-color`, `--efm-secondary-text-color` and
+`--efm-<source>-color` (for example `--efm-grid-import-color`); a color set in the card
+wins.
 
 A tree wider than the card is shown at half size at least; then the card scrolls
 sideways and starts at Home. With many devices, `vertical` keeps the tree narrow and

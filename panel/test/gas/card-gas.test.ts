@@ -160,7 +160,7 @@ describe("card gas", () => {
     el.hass = mock.hass;
     document.body.append(el);
     await settle(el);
-    const root = el.schema()[3].selector as { select: { options: { value: string }[] } };
+    const root = (el.schema()[3] as { selector: unknown }).selector as { select: { options: { value: string }[] } };
     expect(root.select.options.map((o) => o.value)).toEqual(["", "sensor.boiler", "sensor.stove"]);
     // Switching to gas from electricity drops the root and keeps the default title.
     const events: unknown[] = [];

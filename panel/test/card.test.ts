@@ -803,17 +803,19 @@ describe("card editor", () => {
       "show_untracked",
       "show_coverage",
       "show_types",
+      "colors",
+      "source_colors",
     ]);
-    const root = schema[3].selector as { select: { options: { value: string; label: string }[] } };
+    const root = (schema[3] as { selector: unknown }).selector as { select: { options: { value: string; label: string }[] } };
     expect(root.select.options).toEqual([
       { value: "", label: "Whole home" },
       { value: "sensor.server", label: "Server & co" },
       { value: "sensor.nas", label: "NAS" },
       { value: "portal:tv", label: "TV" },
     ]);
-    const kind = schema[1].selector as { select: { options: { label: string }[] } };
+    const kind = (schema[1] as { selector: unknown }).selector as { select: { options: { label: string }[] } };
     expect(kind.select.options.map((o) => o.label)).toEqual(["Electricity", "Water", "Gas"]);
-    const orientation = schema[4].selector as { select: { options: { value: string; label: string }[] } };
+    const orientation = (schema[4] as { selector: unknown }).selector as { select: { options: { value: string; label: string }[] } };
     expect(orientation.select.options).toEqual([
       { value: "horizontal", label: "Horizontal" },
       { value: "vertical", label: "Vertical" },
@@ -828,6 +830,8 @@ describe("card editor", () => {
       "Show untracked consumption",
       "Show how much the devices cover",
       "Mark helpers and external statistics",
+      "Colors",
+      "Source colors",
     ]);
     const form = el.shadowRoot!.querySelector("ha-form") as HTMLElement & { data: Record<string, unknown> };
     expect(form.data.root).toBe("");
@@ -835,7 +839,7 @@ describe("card editor", () => {
 
   it("lists groups in the editor's start picker", async () => {
     const el = await editor({ kind: "electricity" }, mockHass(() => data({ groups: GROUPS })));
-    const root = el.schema()[3].selector as { select: { options: { value: string; label: string }[] } };
+    const root = (el.schema()[3] as { selector: unknown }).selector as { select: { options: { value: string; label: string }[] } };
     expect(root.select.options.slice(-2)).toEqual([
       { value: "portal:tv", label: "TV" },
       { value: "group:g1", label: "Group: Racks" },
@@ -850,7 +854,7 @@ describe("card editor", () => {
       { id: "k3", name: "Kitchen", parent: "sensor.server", group: "g1", members: [] },
     ];
     const el = await editor({ kind: "electricity" }, mockHass(() => data({ groups })));
-    const root = el.schema()[3].selector as { select: { options: { value: string; label: string }[] } };
+    const root = (el.schema()[3] as { selector: unknown }).selector as { select: { options: { value: string; label: string }[] } };
     expect(root.select.options.slice(-4)).toEqual([
       { value: "group:g1", label: "Group: Racks" },
       { value: "group:k1", label: "Group: Kitchen (in Server & co)" },
@@ -864,6 +868,68 @@ describe("card editor", () => {
     expect(el.schema().map((f) => f.name)).not.toContain("show_coverage");
     const gas = await editor({ kind: "gas" });
     expect(gas.schema().map((f) => f.name)).not.toContain("show_coverage");
+  });
+
+  it("offers colors and the source colors of the card's kind", async () => {
+    type Section = { type?: string; name: string; title?: string; schema?: { name: string; selector: object }[] };
+    const section = (el: EnergyFlowMapperCardEditor, name: string) =>
+      (el.schema() as Section[]).find((f) => f.name === name)!;
+    const el = await editor({ kind: "electricity" });
+    const colors = section(el, "colors");
+    expect(colors.type).toBe("expandable");
+    expect(colors.title).toBe("Colors");
+    expect(colors.schema!.map((f) => f.name)).toEqual(["devices", "groups", "background", "border", "text"]);
+    expect(colors.schema![0].selector).toEqual({ ui_color: {} });
+    const sources = section(el, "source_colors");
+    expect(sources.type).toBe("expandable");
+    expect(sources.title).toBe("Source colors");
+    expect(sources.schema!.map((f) => f.name)).toEqual([
+      "grid_import",
+      "grid_export",
+      "solar",
+      "battery_charge",
+      "battery_discharge",
+    ]);
+    const labels = [...colors.schema!, ...sources.schema!].map((f) => el.computeLabel(f as never));
+    expect(labels).toEqual([
+      "Devices",
+      "Groups",
+      "Block background",
+      "Block border",
+      "Text",
+      "Grid import",
+      "Grid export",
+      "Solar production",
+      "Battery charge",
+      "Battery discharge",
+    ]);
+    const water = await editor({ kind: "water" });
+    expect(section(water, "source_colors").schema!.map((f) => f.name)).toEqual(["water"]);
+    const gas = await editor({ kind: "gas" });
+    expect(section(gas, "source_colors").schema!.map((f) => f.name)).toEqual(["gas"]);
+  });
+
+  it("keeps only set colors and drops an emptied section", async () => {
+    const el = await editor({});
+    const changes: Record<string, unknown>[] = [];
+    el.addEventListener("config-changed", (e) => changes.push((e as CustomEvent).detail.config));
+    el._valueChanged({ colors: { devices: "teal", groups: undefined, text: "" } });
+    expect(changes.at(-1)).toEqual({ type: `custom:${CARD_TAG}`, colors: { devices: "teal" } });
+    el._valueChanged({ colors: { devices: "" } });
+    expect(changes.at(-1)).toEqual({ type: `custom:${CARD_TAG}` });
+    el._valueChanged({ source_colors: {} });
+    expect(changes.at(-1)).not.toHaveProperty("source_colors");
+  });
+
+  it("keeps the source colors of another kind", async () => {
+    const el = await editor({ kind: "electricity", source_colors: { gas: "red" } });
+    const changes: Record<string, unknown>[] = [];
+    el.addEventListener("config-changed", (e) => changes.push((e as CustomEvent).detail.config));
+    // The form holds only the keys it shows; the gas color stays in the YAML.
+    el._valueChanged({ source_colors: { solar: "amber" } });
+    expect(changes.at(-1)).toMatchObject({ source_colors: { gas: "red", solar: "amber" } });
+    el._valueChanged({ kind: "gas" });
+    expect(changes.at(-1)).toMatchObject({ kind: "gas", source_colors: { gas: "red", solar: "amber" } });
   });
 
   it("reports changes; another list drops the device", async () => {

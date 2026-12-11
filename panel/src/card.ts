@@ -40,7 +40,7 @@ import {
   strokeWidth,
 } from "./layout";
 import { type DisplayNode, displayTree, groupBlockId, groupDevices, groupValue, GROUP_PREFIX } from "./groups";
-import { cardSourceColor, colorStyle } from "./card-colors";
+import { cardSourceColor, COLOR_KEYS, colorStyle, sourceColorKeys } from "./card-colors";
 import { typeIcon } from "./icons";
 import {
   coverageText,
@@ -1041,10 +1041,20 @@ export class EnergyFlowMapperCardView extends LitElement {
   `;
 }
 
-interface FormSchema {
+interface FormField {
   name: string;
   selector: Record<string, unknown>;
 }
+
+/** A folded section of fields; its values live under `name`. */
+interface FormSection {
+  type: "expandable";
+  name: string;
+  title: string;
+  schema: FormField[];
+}
+
+type FormSchema = FormField | FormSection;
 
 /** Editor of the card, built with Home Assistant's own form element. */
 export class EnergyFlowMapperCardEditor extends LitElement {
@@ -1134,6 +1144,21 @@ export class EnergyFlowMapperCardEditor extends LitElement {
         ? []
         : [{ name: "show_coverage", selector: { boolean: {} } }]),
       { name: "show_types", selector: { boolean: {} } },
+      {
+        type: "expandable",
+        name: "colors",
+        title: this._t("card_colors"),
+        schema: COLOR_KEYS.map((name) => ({ name, selector: { ui_color: {} } })),
+      },
+      {
+        type: "expandable",
+        name: "source_colors",
+        title: this._t("card_source_colors"),
+        schema: sourceColorKeys(this._config?.kind ?? "electricity").map((name) => ({
+          name,
+          selector: { ui_color: {} },
+        })),
+      },
     ];
   }
 
@@ -1161,6 +1186,20 @@ export class EnergyFlowMapperCardEditor extends LitElement {
       show_untracked: "card_field_show_untracked",
       show_coverage: "card_field_show_coverage",
       show_types: "card_field_show_types",
+      colors: "card_colors",
+      source_colors: "card_source_colors",
+      devices: "card_color_devices",
+      groups: "card_color_groups",
+      background: "card_color_background",
+      border: "card_color_border",
+      text: "card_color_text",
+      grid_import: "role_import",
+      grid_export: "role_export",
+      solar: "role_production",
+      battery_charge: "role_charge",
+      battery_discharge: "role_discharge",
+      water: "role_water",
+      gas: "role_gas",
     };
     return this._t(labels[field.name]);
   };
@@ -1171,6 +1210,20 @@ export class EnergyFlowMapperCardEditor extends LitElement {
       return;
     }
     const next: Record<string, unknown> = { ...this._config, ...value };
+    // Colors: the form holds only the keys it shows (the source colors of the
+    // card's kind); the others stay. An emptied field or section leaves the YAML.
+    for (const section of ["colors", "source_colors"] as const) {
+      if (!(section in value)) {
+        continue;
+      }
+      const merged: Record<string, unknown> = { ...this._config[section], ...(value[section] as object | undefined) };
+      const kept = Object.fromEntries(Object.entries(merged).filter(([, color]) => color != null && color !== ""));
+      if (Object.keys(kept).length) {
+        next[section] = kept;
+      } else {
+        delete next[section];
+      }
+    }
     if (value.kind !== undefined && value.kind !== this._config.kind) {
       delete next.root;
     }
@@ -1216,6 +1269,8 @@ export class EnergyFlowMapperCardEditor extends LitElement {
         ...this._config,
         root: this._config.root ?? "",
         title: this._config.title ?? defaultTitle(this.hass, this._config.kind),
+        colors: this._config.colors ?? {},
+        source_colors: this._config.source_colors ?? {},
       }}
       .schema=${this.schema()}
       .computeLabel=${this.computeLabel}
