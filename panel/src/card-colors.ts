@@ -3,26 +3,20 @@
 // today's theme color as the fallback. Themes and card-mod can set the same
 // variables; a color set in the card wins.
 
+import {
+  COLOR_KEYS,
+  SOURCE_COLOR_KEYS,
+  type CardColors,
+  type CardSourceColors,
+  type ColorKey,
+  type SourceColorKey,
+} from "./card-color-config";
 import { SOURCE_COLORS } from "./layout";
 import type { DeviceKind } from "./types";
 
-export const COLOR_KEYS = ["devices", "groups", "background", "border", "text"] as const;
-export const SOURCE_COLOR_KEYS = [
-  "grid_import",
-  "grid_export",
-  "solar",
-  "battery_charge",
-  "battery_discharge",
-  "water",
-  "gas",
-] as const;
+export { COLOR_KEYS, SOURCE_COLOR_KEYS };
 
-export type ColorKey = (typeof COLOR_KEYS)[number];
-export type SourceColorKey = (typeof SOURCE_COLOR_KEYS)[number];
-export type CardColors = Partial<Record<ColorKey, string>>;
-export type CardSourceColors = Partial<Record<SourceColorKey, string>>;
-
-/** The theme colors of Home Assistant's color picker (as the tile card). */
+/** The theme colors of Home Assistant's color picker and the text colors its cards know (as the tile card). */
 const THEME_COLORS = new Set([
   "primary",
   "accent",
@@ -49,6 +43,9 @@ const THEME_COLORS = new Set([
   "blue-grey",
   "black",
   "white",
+  "primary-text",
+  "secondary-text",
+  "disabled",
 ]);
 
 const COLOR_VARIABLES: Record<ColorKey, string> = {
@@ -121,6 +118,8 @@ export function sourceColorKeys(kind: DeviceKind): SourceColorKey[] {
 
 /** Characters and functions that could leave the inline style or load something. */
 const UNSAFE = /[;{}<>"'\\]|\/\*|\b(?:url|expression|var|attr|env|image|element)\s*\(/i;
+/** CSS-wide keywords: the browser accepts them for any property, but they are no color. */
+const CSS_WIDE = new Set(["inherit", "initial", "unset", "revert", "revert-layer"]);
 
 /**
  * A color of the card as CSS: a theme color name becomes its theme variable
@@ -138,7 +137,7 @@ export function cssColor(value: unknown): string | null {
   if (THEME_COLORS.has(name)) {
     return `var(--${name}-color)`;
   }
-  if (!color || UNSAFE.test(color)) {
+  if (!color || UNSAFE.test(color) || CSS_WIDE.has(name)) {
     return null;
   }
   const css = globalThis.CSS as typeof CSS | undefined;
@@ -178,32 +177,4 @@ export function cardSourceColor(role: string, missing = "var(--divider-color)"):
   const fallback = SOURCE_COLORS[role] ?? missing;
   const key = ROLE_KEYS[role];
   return key ? `var(${sourceVariable(key)}, ${fallback})` : fallback;
-}
-
-/** The RGB list other cards use (`[255, 0, 0]`) as a CSS color; null for anything else. */
-function rgbList(value: unknown): string | null {
-  if (
-    !Array.isArray(value) ||
-    value.length !== 3 ||
-    !value.every((part) => Number.isInteger(part) && part >= 0 && part <= 255)
-  ) {
-    return null;
-  }
-  return `rgb(${value.join(", ")})`;
-}
-
-/** Keep only the known keys with text values (an RGB list becomes `rgb(…)`); anything else is no color map. */
-export function colorMap<K extends string>(value: unknown, keys: readonly K[]): Partial<Record<K, string>> | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return undefined;
-  }
-  const raw = value as Record<string, unknown>;
-  const result: Partial<Record<K, string>> = {};
-  for (const key of keys) {
-    const color = typeof raw[key] === "string" ? raw[key] : rgbList(raw[key]);
-    if (color !== null) {
-      result[key] = color;
-    }
-  }
-  return result;
 }

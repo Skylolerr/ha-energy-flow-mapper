@@ -1,7 +1,7 @@
 // Configuration of the dashboard card. Shared by the loader (which checks it
 // at once, so Home Assistant can show a wrong configuration) and the card.
 
-import { COLOR_KEYS, colorMap, SOURCE_COLOR_KEYS, type CardColors, type CardSourceColors } from "./card-colors";
+import { COLOR_KEYS, colorMap, SOURCE_COLOR_KEYS, type CardColors, type CardSourceColors } from "./card-color-config";
 import type { DeviceKind, Orientation, Period } from "./types";
 
 export const CARD_TAG = "energy-flow-mapper-card";

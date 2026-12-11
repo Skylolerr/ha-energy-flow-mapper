@@ -1,7 +1,9 @@
+/// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cardSourceColor, colorStyle, cssColor, sourceColorKeys } from "../src/card-colors";
 import { SOURCE_COLORS } from "../src/layout";
+import loader from "../../custom_components/energy_flow_mapper/frontend/energy-flow-mapper-card.js?raw";
 
 describe("card colors", () => {
   // Without CSS.supports (old browsers, tests) a list of known forms decides;
@@ -115,5 +117,28 @@ describe("card colors", () => {
   it("knows theme colors in any case", () => {
     expect(cssColor("Teal")).toBe("var(--teal-color)");
     expect(cssColor("PRIMARY")).toBe("var(--primary-color)");
+  });
+
+  it("knows the text and disabled colors Home Assistant's cards understand", () => {
+    expect(cssColor("primary-text")).toBe("var(--primary-text-color)");
+    expect(cssColor("secondary-text")).toBe("var(--secondary-text-color)");
+    expect(cssColor("disabled")).toBe("var(--disabled-color)");
+  });
+
+  it("ignores CSS-wide keywords, which the browser accepts but which are no color", () => {
+    // `text: initial` would give an invalid secondary text color, and the theme's fallback would not apply.
+    vi.stubGlobal("CSS", { supports: () => true });
+    for (const value of ["inherit", "initial", "unset", "revert", "revert-layer", " Initial "]) {
+      expect(cssColor(value), value).toBeNull();
+      expect(colorStyle({ text: value }), value).toBe("");
+    }
+  });
+});
+
+describe("loader bundle", () => {
+  it("leaves the check of own colors to the card", () => {
+    // Every dashboard page loads the loader (the committed bundle); it only reads the configuration.
+    expect(loader).not.toContain("aliceblue");
+    expect(loader).not.toContain("deep-orange");
   });
 });

@@ -343,6 +343,7 @@ touches `panel/`.
 | `energy-flow-mapper-panel.ts` | The panel: diagram, list, dialogs (power sensors, replace, sum, backups), hints and their texts (`README_ANCHORS` links a safety-net hint to its README section), the draft |
 | `solar-setup.ts` | `<efm-solar-setup>`, the *Solar feeds in here…* dialog, see below |
 | `evidence.ts` | Sentences and dates of the statistics evidence (`evidenceText`, `inputEvidenceText`, `formatDayTime`, `formatDay`), for the setup, the sum dialog and the hints |
+| `card-color-config.ts`, `card-colors.ts` | The card's own colors: the config keys and how they are read (also used by the loader, so kept small), and their CSS (theme names, own colors checked by `CSS.supports`, the `--efm-*` variables) |
 | `icons.ts` | Inlined MDI paths (no icon fetch) |
 | `localize.ts`, `translations/` | Panel texts EN/DE/FR/IT |
 | `types.ts` | Minimal HA frontend types and the WebSocket payloads |
