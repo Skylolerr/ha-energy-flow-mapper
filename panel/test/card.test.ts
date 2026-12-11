@@ -137,6 +137,11 @@ describe("card configuration", () => {
     expect(cardConfig({ colors: { devices: "teal", groups: 3 } }).colors).toEqual({ devices: "teal" });
     expect(cardConfig({ source_colors: { solar: "amber", oil: "red" } }).source_colors).toEqual({ solar: "amber" });
     expect(cardConfig({ source_colors: null }).source_colors).toBeUndefined();
+    // The RGB list other cards use becomes an own color; a wrong list is dropped.
+    expect(cardConfig({ colors: { devices: [255, 0, 0], groups: [12.4, 0, 300], text: [1, 2] } }).colors).toEqual({
+      devices: "rgb(255, 0, 0)",
+    });
+    expect(cardConfig({ source_colors: { solar: [245, 166, 35] } }).source_colors).toEqual({ solar: "rgb(245, 166, 35)" });
   });
 });
 
@@ -921,6 +926,26 @@ describe("card editor", () => {
     expect(changes.at(-1)).not.toHaveProperty("source_colors");
   });
 
+  it("handles colors as Home Assistant's form sends them: the whole data with a changed section", async () => {
+    const el = await editor({ kind: "electricity", source_colors: { gas: "red" } });
+    const changes: Record<string, unknown>[] = [];
+    el.addEventListener("config-changed", (e) => changes.push((e as CustomEvent).detail.config));
+    const form = el.shadowRoot!.querySelector("ha-form") as HTMLElement & { data: Record<string, unknown> };
+    const send = (change: Record<string, unknown>) =>
+      form.dispatchEvent(new CustomEvent("value-changed", { detail: { value: { ...form.data, ...change } } }));
+    // The form shows empty sections and the default title; none of it reaches the YAML.
+    expect(form.data.colors).toEqual({});
+    send({ colors: { ...(form.data.colors as object), devices: "teal" } });
+    expect(changes.at(-1)).toEqual({
+      type: `custom:${CARD_TAG}`,
+      colors: { devices: "teal" },
+      source_colors: { gas: "red" },
+    });
+    await settle(el);
+    send({ colors: { ...(form.data.colors as object), devices: undefined } });
+    expect(changes.at(-1)).toEqual({ type: `custom:${CARD_TAG}`, source_colors: { gas: "red" } });
+  });
+
   it("keeps the source colors of another kind", async () => {
     const el = await editor({ kind: "electricity", source_colors: { gas: "red" } });
     const changes: Record<string, unknown>[] = [];
@@ -1075,6 +1100,55 @@ describe("card colors", () => {
     const source = el.shadowRoot!.querySelector<HTMLElement>(`.block.source[data-role="${role}"]`)!;
     return source.getAttribute("style")!.split("--source-color:")[1];
   }
+
+  /** A value with every `var(--efm-…, fallback)` replaced by its fallback: what a card without colors gets. */
+  function withoutCardColors(value: string): string {
+    const start = value.indexOf("var(--efm-");
+    if (start < 0) {
+      return value;
+    }
+    let depth = 0;
+    for (let i = value.indexOf("(", start); i < value.length; i++) {
+      depth += value[i] === "(" ? 1 : value[i] === ")" ? -1 : 0;
+      if (depth === 0) {
+        const fallback = value.slice(value.indexOf(",", start) + 1, i).trim();
+        return withoutCardColors(value.slice(0, start) + fallback + value.slice(i + 1));
+      }
+    }
+    return value;
+  }
+
+  it("keeps every color rule of a card without colors as it was", async () => {
+    const el = await view({ period: "now" });
+    const styles = String((el.constructor as unknown as { styles: { cssText: string } }).styles.cssText);
+    const declaration = (selector: string, property: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const rule = new RegExp(`(?:^|\\}|\\*\\/)\\s*${escaped}\\s*\\{([^}]*)\\}`).exec(styles);
+      expect(rule, selector).not.toBeNull();
+      const match = new RegExp(`(?:^|;|\\s)${property}:\\s*([^;]+);`).exec(rule![1]);
+      expect(match, `${selector} ${property}`).not.toBeNull();
+      return match![1].trim();
+    };
+    // The values before card colors existed (0.12.0).
+    const before: [string, string, string][] = [
+      [".sub", "color", "var(--secondary-text-color)"],
+      [".diagram", "--group-color", "var(--accent-color, #ff9800)"],
+      [".diagram", "--block-bg", "var(--card-background-color, var(--primary-background-color))"],
+      [".diagram", "--block-border", "color-mix(in srgb, var(--primary-text-color) 35%, transparent)"],
+      [".block", "color", "var(--primary-text-color)"],
+      [".block.device", "border-left", "5px solid var(--primary-color)"],
+      [".block.device", "background", "color-mix(in srgb, var(--primary-color) 10%, var(--block-bg))"],
+      [".toggle", "color", "var(--primary-text-color)"],
+      [".block.home", "border", "2px solid var(--primary-text-color)"],
+      [".block.untracked .node-name", "color", "var(--secondary-text-color)"],
+      [".block .type-mark", "color", "var(--secondary-text-color)"],
+    ];
+    for (const [selector, property, value] of before) {
+      const now = declaration(selector, property);
+      expect(now, `${selector} ${property}`).toContain("--efm-");
+      expect(withoutCardColors(now), `${selector} ${property}`).toBe(value);
+    }
+  });
 
   it("sets no color variables on a card without colors", async () => {
     const el = await view({ period: "now" });

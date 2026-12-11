@@ -237,8 +237,8 @@ source_colors:         # optional: grid_import, grid_export, solar, battery_char
 **Colors.** Without colors the card follows your Home Assistant theme, as before. To
 match a dashboard, pick colors in the editor under *Colors* (devices, groups, block
 background, block border, text) and *Source colors*. A theme color name such as `teal`,
-`amber` or `primary` follows light and dark mode; an own color such as `#3a7bd5` or
-`rgb(58, 123, 213)` stays as it is. An emptied field goes back to the theme color, and a
+`amber` or `primary` follows light and dark mode; an own color such as `#3a7bd5`,
+`rgb(58, 123, 213)` or the list `[58, 123, 213]` (as other cards write it) stays as it is. An emptied field goes back to the theme color, and a
 value that is no color is ignored. Themes and card-mod can set the same colors for all
 cards: `--efm-device-color`, `--efm-group-color`, `--efm-block-background`,
 `--efm-block-border`, `--efm-text-color`, `--efm-secondary-text-color` and
