@@ -1,9 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cardSourceColor, colorStyle, cssColor, sourceColorKeys } from "../src/card-colors";
 import { SOURCE_COLORS } from "../src/layout";
 
 describe("card colors", () => {
+  // Without CSS.supports (old browsers, tests) a list of known forms decides;
+  // happy-dom's own CSS.supports accepts too much to stand in for a browser.
+  beforeEach(() => {
+    vi.stubGlobal("CSS", undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("turns theme names into theme variables and keeps own colors", () => {
     expect(cssColor("teal")).toBe("var(--teal-color)");
     expect(cssColor("primary")).toBe("var(--primary-color)");
@@ -83,5 +93,27 @@ describe("card colors", () => {
     ]);
     expect(sourceColorKeys("water")).toEqual(["water"]);
     expect(sourceColorKeys("gas")).toEqual(["gas"]);
+  });
+
+  it("asks the browser whether a color is valid, so a half-typed one is ignored", () => {
+    // In the browser, CSS.supports decides; the pattern check stays the safety gate.
+    const valid = new Set(["oklch(70% 0.1 200)", "hwb(120 10% 20%)", "#3a7bd5", "rgb(1, 2, 3)", "Crimson"]);
+    vi.stubGlobal("CSS", { supports: (_property: string, value: string) => valid.has(value) });
+    expect(cssColor("rgb(1,2)")).toBeNull();
+    expect(cssColor("hsl(5%)")).toBeNull();
+    expect(cssColor("oklch(70% 0.1 200)")).toBe("oklch(70% 0.1 200)");
+    expect(cssColor("hwb(120 10% 20%)")).toBe("hwb(120 10% 20%)");
+    expect(cssColor("Crimson")).toBe("Crimson");
+    expect(cssColor("nope")).toBeNull();
+    // Never into the style, whatever the browser says.
+    vi.stubGlobal("CSS", { supports: () => true });
+    for (const value of ["red; display:none", "}", "url(x)", '"red"', "red/*", "var(--x)", "expression(1)", "a<b"]) {
+      expect(cssColor(value), value).toBeNull();
+    }
+  });
+
+  it("knows theme colors in any case", () => {
+    expect(cssColor("Teal")).toBe("var(--teal-color)");
+    expect(cssColor("PRIMARY")).toBe("var(--primary-color)");
   });
 });

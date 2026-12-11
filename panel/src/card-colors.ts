@@ -119,23 +119,33 @@ export function sourceColorKeys(kind: DeviceKind): SourceColorKey[] {
   return ["grid_import", "grid_export", "solar", "battery_charge", "battery_discharge"];
 }
 
+/** Characters and functions that could leave the inline style or load something. */
+const UNSAFE = /[;{}<>"'\\]|\/\*|\b(?:url|expression|var|attr|env|image|element)\s*\(/i;
+
 /**
  * A color of the card as CSS: a theme color name becomes its theme variable
  * (follows light and dark), an own color stays as it is. Anything else – also
- * a value that could leave the inline style – gives null and is ignored.
+ * a value that could leave the inline style – gives null and is ignored. In the
+ * browser, CSS itself decides what an own color is (so a half-typed `rgb(1,2)`
+ * is ignored and `oklch()` works); without it, a list of known forms does.
  */
 export function cssColor(value: unknown): string | null {
   if (typeof value !== "string") {
     return null;
   }
   const color = value.trim();
-  if (THEME_COLORS.has(color)) {
-    return `var(--${color}-color)`;
+  const name = color.toLowerCase();
+  if (THEME_COLORS.has(name)) {
+    return `var(--${name}-color)`;
   }
-  if (HEX.test(color) || FUNCTIONAL.test(color) || NAMED_COLORS.has(color.toLowerCase())) {
-    return color;
+  if (!color || UNSAFE.test(color)) {
+    return null;
   }
-  return null;
+  const css = globalThis.CSS as typeof CSS | undefined;
+  if (typeof css?.supports === "function") {
+    return css.supports("color", color) ? color : null;
+  }
+  return HEX.test(color) || FUNCTIONAL.test(color) || NAMED_COLORS.has(name) ? color : null;
 }
 
 /** The inline style of the diagram: one variable per set, valid color; "" when none. */
