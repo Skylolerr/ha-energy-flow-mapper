@@ -131,6 +131,12 @@ describe("card configuration", () => {
     expect(cardConfig({ kind: "gas" }).kind).toBe("gas");
     expect(() => cardConfig({ period: "year" })).toThrow("period must be one of");
     expect(() => cardConfig({ title: 3 })).toThrow("title must be text");
+    // Colors never break a card: a wrong shape or value is dropped.
+    expect(cardConfig({ colors: "red" }).colors).toBeUndefined();
+    expect(cardConfig({ colors: ["red"] }).colors).toBeUndefined();
+    expect(cardConfig({ colors: { devices: "teal", groups: 3 } }).colors).toEqual({ devices: "teal" });
+    expect(cardConfig({ source_colors: { solar: "amber", oil: "red" } }).source_colors).toEqual({ solar: "amber" });
+    expect(cardConfig({ source_colors: null }).source_colors).toBeUndefined();
   });
 });
 

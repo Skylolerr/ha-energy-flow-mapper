@@ -1,6 +1,7 @@
 // Configuration of the dashboard card. Shared by the loader (which checks it
 // at once, so Home Assistant can show a wrong configuration) and the card.
 
+import { COLOR_KEYS, colorMap, SOURCE_COLOR_KEYS, type CardColors, type CardSourceColors } from "./card-colors";
 import type { DeviceKind, Orientation, Period } from "./types";
 
 export const CARD_TAG = "energy-flow-mapper-card";
@@ -27,6 +28,10 @@ export interface CardConfig {
   show_coverage: boolean;
   /** Mark helpers and external statistics (off by default). */
   show_types: boolean;
+  /** Own colors of the card; unset ones follow the theme. */
+  colors?: CardColors;
+  /** Own colors of the sources; unset ones follow the theme. */
+  source_colors?: CardSourceColors;
 }
 
 /** Check a configuration and fill in the defaults; throws for invalid values. */
@@ -52,8 +57,14 @@ export function cardConfig(config: unknown): CardConfig {
       throw new Error(`${key} must be text`);
     }
   }
+  // Colors never break a card: a wrong shape or value is dropped.
+  const colors = colorMap(raw.colors, COLOR_KEYS);
+  const sourceColors = colorMap(raw.source_colors, SOURCE_COLOR_KEYS);
+  const { colors: _colors, source_colors: _sourceColors, ...rest } = raw;
   return {
-    ...(raw as Partial<CardConfig>),
+    ...(rest as Partial<CardConfig>),
+    ...(colors ? { colors } : {}),
+    ...(sourceColors ? { source_colors: sourceColors } : {}),
     type: String(raw.type ?? `custom:${CARD_TAG}`),
     kind: kind as DeviceKind,
     period: period as Period,
