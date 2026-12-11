@@ -441,11 +441,11 @@ describe("card", () => {
     const toggle = el.shadowRoot!.querySelector<HTMLElement>('.block.group[data-group="g1"] .toggle')!;
     expect(toggle.textContent).toBe("▸");
     // The card scales the diagram down, so the arrow is larger than the text and
-    // in the main text colour, like the panel's.
+    // in the main text colour (or the card's own text colour), like the panel's.
     const styles = String((el.constructor as unknown as { styles: { cssText: string } }).styles.cssText);
     const rule = /\.toggle\s*\{([^}]*)\}/.exec(styles)![1];
     expect(rule).toMatch(/font-size:\s*20px/);
-    expect(rule).toMatch(/color:\s*var\(--primary-text-color\)/);
+    expect(rule).toMatch(/color:\s*var\(--efm-text-color, var\(--primary-text-color\)\)/);
   });
 
   it("hides sources, untracked blocks and the title on request", async () => {
@@ -997,5 +997,54 @@ describe("Home on the card", () => {
       msg.period ? data({ energy: { "sensor.server": -500, "sensor.nas": 1, "portal:tv": -3 } }) : data();
     const el = await view({ period: "week" }, mockHass(answer));
     expect(el.shadowRoot!.querySelector(".block.home")!.textContent).not.toContain("measured");
+  });
+});
+
+describe("card colors", () => {
+  function diagramStyle(el: HTMLElement): string {
+    return el.shadowRoot!.querySelector(".diagram")!.getAttribute("style") ?? "";
+  }
+
+  function sourceColor(el: HTMLElement, role: string): string {
+    const source = el.shadowRoot!.querySelector<HTMLElement>(`.block.source[data-role="${role}"]`)!;
+    return source.getAttribute("style")!.split("--source-color:")[1];
+  }
+
+  it("sets no color variables on a card without colors", async () => {
+    const el = await view({ period: "now" });
+    expect(diagramStyle(el)).not.toContain("--efm-");
+    expect(sourceColor(el, "import")).toBe("var(--efm-grid-import-color, var(--energy-grid-consumption-color, #488fc2))");
+  });
+
+  it("sets the chosen colors on the diagram", async () => {
+    const el = await view({
+      period: "now",
+      colors: { devices: "teal", background: "#101010" },
+      source_colors: { solar: "amber" },
+    });
+    const style = diagramStyle(el);
+    expect(style).toContain("--efm-device-color:var(--teal-color)");
+    expect(style).toContain("--efm-block-background:#101010");
+    expect(style).toContain("--efm-solar-color:var(--amber-color)");
+  });
+
+  it("ignores a wrong color and still shows the tree", async () => {
+    const el = await view({ period: "now", colors: { devices: "red; display:none" } });
+    expect(diagramStyle(el)).not.toContain("--efm-device-color");
+    expect(block(el, "sensor.server")).not.toBeNull();
+  });
+
+  it("reads the device color for device arrows", async () => {
+    const el = await view({ period: "now" });
+    const edge = el.shadowRoot!.querySelector('.edge-device[data-to="sensor.nas"] path')!;
+    expect(edge.getAttribute("stroke")).toBe("var(--efm-device-color, var(--primary-color))");
+  });
+
+  it("colors a battery measured per direction only when a battery color is set", async () => {
+    const mock = mockHass(() =>
+      data({ sources: [{ type: "battery", role: "to_home" as never, stat: "sensor.to_home", name: "To home" }] }),
+    );
+    const el = await view({ period: "now" }, mock);
+    expect(sourceColor(el, "to_home")).toBe("var(--efm-battery-discharge-color, var(--divider-color))");
   });
 });

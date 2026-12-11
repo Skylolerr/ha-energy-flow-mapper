@@ -37,10 +37,10 @@ import {
   type Frame,
   HOME_ID,
   layout,
-  SOURCE_COLORS,
   strokeWidth,
 } from "./layout";
 import { type DisplayNode, displayTree, groupBlockId, groupDevices, groupValue, GROUP_PREFIX } from "./groups";
+import { cardSourceColor, colorStyle } from "./card-colors";
 import { typeIcon } from "./icons";
 import {
   coverageText,
@@ -604,7 +604,8 @@ export class EnergyFlowMapperCardView extends LitElement {
     // A negative sum (a meter that went backwards) is no consumption of Home.
     const sum = known.reduce((a, b) => a + b, 0);
     const measured = known.length && sum >= 0 ? sum : null;
-    return html`<div class="diagram">
+    const colors = colorStyle(this.config?.colors, this.config?.source_colors);
+    return html`<div class="diagram" style=${colors || nothing}>
       <div class="sizer" style="width:${width * k > room ? `${width * k}px` : "100%"};height:${height * k}px">
       <div
         class="canvas"
@@ -626,12 +627,12 @@ export class EnergyFlowMapperCardView extends LitElement {
     const source = blocks.get(edge.from === HOME_ID ? edge.to : edge.from);
     const color =
       edge.kind === "untracked"
-        ? "var(--secondary-text-color)"
+        ? "var(--efm-secondary-text-color, var(--secondary-text-color))"
         : edge.kind === "solar"
-          ? SOURCE_COLORS.production
+          ? cardSourceColor("production")
           : edge.kind === "source"
-          ? (SOURCE_COLORS[source?.role ?? ""] ?? "var(--secondary-text-color)")
-          : "var(--primary-color)";
+          ? cardSourceColor(source?.role ?? "", "var(--secondary-text-color)")
+          : "var(--efm-device-color, var(--primary-color))";
     const dashed = edge.kind === "untracked" || ((edge.kind === "device" || edge.kind === "group") && edge.power === null) || (edge.kind === "source" && from.role === "home");
     const width = strokeWidth(edge.power, maxValue);
     const head = arrowSize(width);
@@ -670,7 +671,7 @@ export class EnergyFlowMapperCardView extends LitElement {
         const label = hasKey(`role_${role}`) ? this._t(`role_${role}` as StringKey) : role;
         return html`<div
           class="block source"
-          style="${style};--source-color:${SOURCE_COLORS[role] ?? "var(--divider-color)"}"
+          style="${style};--source-color:${cardSourceColor(role)}"
           data-role=${role}
         >
           <div class="block-text">
@@ -685,7 +686,7 @@ export class EnergyFlowMapperCardView extends LitElement {
       case "solar":
         return html`<div
           class="block source solar"
-          style="${style};--source-color:${SOURCE_COLORS.production}"
+          style="${style};--source-color:${cardSourceColor("production")}"
           data-solar=${block.stat!}
           data-at=${block.placedAt!}
         >
@@ -886,9 +887,11 @@ export class EnergyFlowMapperCardView extends LitElement {
       color: var(--primary-text-color);
     }
     .period,
-    .message,
-    .sub {
+    .message {
       color: var(--secondary-text-color);
+    }
+    .sub {
+      color: var(--efm-secondary-text-color, var(--secondary-text-color));
     }
     .period {
       font-size: 13px;
@@ -906,9 +909,9 @@ export class EnergyFlowMapperCardView extends LitElement {
     .diagram {
       overflow-x: auto;
       overflow-y: hidden;
-      --group-color: var(--accent-color, #ff9800);
-      --block-bg: var(--card-background-color, var(--primary-background-color));
-      --block-border: color-mix(in srgb, var(--primary-text-color) 35%, transparent);
+      --group-color: var(--efm-group-color, var(--accent-color, #ff9800));
+      --block-bg: var(--efm-block-background, var(--card-background-color, var(--primary-background-color)));
+      --block-border: var(--efm-block-border, color-mix(in srgb, var(--primary-text-color) 35%, transparent));
     }
     .sizer {
       position: relative;
@@ -935,7 +938,7 @@ export class EnergyFlowMapperCardView extends LitElement {
       border-radius: 10px;
       border: 1px solid var(--block-border);
       background: var(--block-bg);
-      color: var(--primary-text-color);
+      color: var(--efm-text-color, var(--primary-text-color));
       font-size: 14px;
     }
     .block-text {
@@ -960,8 +963,8 @@ export class EnergyFlowMapperCardView extends LitElement {
       text-overflow: ellipsis;
     }
     .block.device {
-      border-left: 5px solid var(--primary-color);
-      background: color-mix(in srgb, var(--primary-color) 10%, var(--block-bg));
+      border-left: 5px solid var(--efm-device-color, var(--primary-color));
+      background: color-mix(in srgb, var(--efm-device-color, var(--primary-color)) 10%, var(--block-bg));
     }
     .block.device.link {
       cursor: pointer;
@@ -985,7 +988,7 @@ export class EnergyFlowMapperCardView extends LitElement {
       font-size: 20px;
       line-height: 1;
       padding: 0 2px;
-      color: var(--primary-text-color);
+      color: var(--efm-text-color, var(--primary-text-color));
     }
     .frame {
       position: absolute;
@@ -995,7 +998,7 @@ export class EnergyFlowMapperCardView extends LitElement {
       background: color-mix(in srgb, var(--group-color) 5%, transparent);
     }
     .block.home {
-      border: 2px solid var(--primary-text-color);
+      border: 2px solid var(--efm-text-color, var(--primary-text-color));
     }
     .block.source {
       border: 1px solid var(--source-color);
@@ -1009,14 +1012,14 @@ export class EnergyFlowMapperCardView extends LitElement {
     .block.untracked .node-name {
       font-style: italic;
       font-weight: 400;
-      color: var(--secondary-text-color);
+      color: var(--efm-secondary-text-color, var(--secondary-text-color));
     }
     .block .type-mark {
       position: absolute;
       top: 4px;
       left: 6px;
       line-height: 0;
-      color: var(--secondary-text-color);
+      color: var(--efm-secondary-text-color, var(--secondary-text-color));
     }
     .block .type-icon {
       width: 14px;

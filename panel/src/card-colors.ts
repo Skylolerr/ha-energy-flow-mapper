@@ -160,9 +160,12 @@ export function colorStyle(colors?: CardColors, sources?: CardSourceColors): str
   return parts.join(";");
 }
 
-/** The color of a source block of a role: its card variable, else today's color. */
-export function cardSourceColor(role: string): string {
-  const fallback = SOURCE_COLORS[role] ?? "var(--divider-color)";
+/**
+ * The color of a source of a role: its card variable, else today's color;
+ * `missing` is today's color of a role `SOURCE_COLORS` lacks (blocks and arrows differ).
+ */
+export function cardSourceColor(role: string, missing = "var(--divider-color)"): string {
+  const fallback = SOURCE_COLORS[role] ?? missing;
   const key = ROLE_KEYS[role];
   return key ? `var(${sourceVariable(key)}, ${fallback})` : fallback;
 }
