@@ -11,13 +11,21 @@ and Home Assistant show when they offer the update.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-11
+
+> **Highlight:** the dashboard card takes **your colors** – pick them in the card editor so
+> the card matches your dashboard.
+
 ### ✨ Added
 
 - **Colors of the dashboard card:** pick colors in the card editor so the card matches your
   dashboard – under *Colors* the devices, groups, block background, block border and text,
   under *Source colors* the sources of the card. A theme color (such as *Teal*) follows light
-  and dark mode, an own color (`#3a7bd5`) stays as it is. Cards without colors look as before.
+  and dark mode, an own color (`#3a7bd5`) stays as it is. In YAML, an RGB list
+  (`[58, 123, 213]`) works too. Cards without colors look as before.
   Themes and card-mod can set the same colors as `--efm-…` variables.
+
+*Tested with Home Assistant 2026.10.4, 2026.11.2 and 2026.12.1 · minimum 2026.10.0*
 
 ## [0.12.0] - 2026-12-03
 
