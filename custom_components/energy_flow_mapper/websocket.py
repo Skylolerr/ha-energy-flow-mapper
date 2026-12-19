@@ -843,13 +843,16 @@ async def websocket_create_sum_meter(
     kind = DeviceKind(msg[ATTR_KIND])
     _refuse_gas(kind)
     name = msg[ATTR_NAME].strip()
-    check_sum_members(hass, msg["entity_ids"], kind)
-    check_rate_members(hass, msg.get("rate_entity_ids", []))
+    # Each member once: two devices may share one power sensor.
+    entity_ids = list(dict.fromkeys(msg["entity_ids"]))
+    rate_entity_ids = list(dict.fromkeys(msg.get("rate_entity_ids", [])))
+    check_sum_members(hass, entity_ids, kind)
+    check_rate_members(hass, rate_entity_ids)
     prefs = await energy_access.async_get_prefs(hass)
     check_no_solar(
         SolarHolds(hass, prefs, runtime.helpers),
-        msg["entity_ids"],
-        msg.get("rate_entity_ids", []),
+        entity_ids,
+        rate_entity_ids,
         msg["gross_ok"],
     )
     suffix = " power" if kind is DeviceKind.ELECTRICITY else " flow"
@@ -857,8 +860,8 @@ async def websocket_create_sum_meter(
         hass,
         runtime.helpers,
         name,
-        msg["entity_ids"],
-        rate_entity_ids=msg.get("rate_entity_ids", []),
+        entity_ids,
+        rate_entity_ids=rate_entity_ids,
         rate_name=msg.get("rate_name", name + suffix),
     )
     connection.send_result(msg["id"], {"entity_id": entity_id, "stat_rate": stat_rate})

@@ -184,6 +184,40 @@ async def test_ws_create_sum_meter_with_rate(
     assert titles == {"Kitchen energy", "Kitchen energy power"}
 
 
+async def test_ws_create_sum_meter_counts_each_member_once(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """A member or power sensor listed twice is added up once.
+
+    Two devices may share one power sensor; the panel then lists it twice.
+    """
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/create_sum_meter",
+        kind="electricity",
+        name="Kitchen energy",
+        entity_ids=[
+            "sensor.kitchen_energy",
+            "sensor.coffee_energy",
+            "sensor.kitchen_energy",
+        ],
+        rate_entity_ids=["sensor.main_power", "sensor.main_power"],
+    )
+    assert response["success"], response
+    members = {
+        entry.title: entry.options["entities"]
+        for entry_id in loaded_entry.runtime_data.helpers.entries()
+        if (entry := hass.config_entries.async_get_entry(entry_id)) is not None
+    }
+    assert members == {
+        "Kitchen energy": ["sensor.kitchen_energy", "sensor.coffee_energy"],
+        "Kitchen energy power": ["sensor.main_power"],
+    }
+
+
 async def test_ws_create_sum_meter_without_rate(
     hass: HomeAssistant,
     hass_ws_client: WebSocketGenerator,

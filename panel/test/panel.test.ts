@@ -2724,6 +2724,33 @@ describe("undo in the draft", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true }));
     expect(el._changes.length).toBe(1);
   });
+
+  it("leaves Ctrl+Z outside the panel alone, such as in Home Assistant's own dialogs", async () => {
+    const mock = mockHass();
+    const el = await mount(mock);
+    el._change({ type: "rename", stat: "sensor.tv", name: "Telly" });
+    await settle(el);
+    const ctrlZ = (target: EventTarget) =>
+      target.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true, composed: true }));
+    // A button of a more-info dialog the panel opened, and a code editor (contenteditable) there.
+    const button = document.createElement("button");
+    const editor = document.createElement("div");
+    editor.contentEditable = "true";
+    document.body.append(button, editor);
+    ctrlZ(button);
+    ctrlZ(editor);
+    expect(el._changes.length).toBe(1);
+    // A code editor inside the panel keeps its own undo too.
+    const inner = document.createElement("div");
+    inner.contentEditable = "true";
+    root(el).append(inner);
+    ctrlZ(inner);
+    expect(el._changes.length).toBe(1);
+    // Nothing focused (after a click on the diagram): the draft's undo.
+    ctrlZ(document.body);
+    await settle(el);
+    expect(el._changes).toEqual([]);
+  });
 });
 
 describe("find in the diagram", () => {
@@ -4012,6 +4039,13 @@ describe("groups", () => {
     await typeName(el, "Rack");
     expect(dialogButton(el, "OK").disabled).toBe(true);
     expect(dialogEl(el).textContent).toContain("There is already a group called Rack here");
+  });
+
+  it("adds a power sensor that two members share once to the sum", async () => {
+    const el = await mount(mockHass());
+    el._change({ type: "set_rate", stat: "sensor.tv", stat_rate: "sensor.server_power" });
+    const sumRates = (el as unknown as { _sumRates(stats: string[]): { rates: string[] } })._sumRates.bind(el);
+    expect(sumRates(["sensor.server", "sensor.tv"]).rates).toEqual(["sensor.server_power"]);
   });
 
   it("creates a sum meter from a group: add, move_group and moves, group gone", async () => {

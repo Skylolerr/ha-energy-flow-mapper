@@ -625,16 +625,27 @@ export class EnergyFlowMapperPanel extends LitElement {
     this._sumCheck = emptySumCheck();
   }
 
-  /** Ctrl+Z (Cmd+Z) takes back the last change of the draft, outside text fields. */
+  /**
+   * Ctrl+Z (Cmd+Z) takes back the last change of the draft: in the panel or
+   * with nothing focused, never in a text field or editor, nor in another
+   * element such as a Home Assistant dialog the panel opened.
+   */
   private _onKeyDown = (event: KeyboardEvent): void => {
-    const target = event.composedPath()[0] as HTMLElement | undefined;
+    const path = event.composedPath();
+    const first = path[0];
+    const target = first instanceof HTMLElement ? first : undefined;
+    // Not an element (window, document) or the page itself: nothing is focused.
+    const nowhere = !target || target === document.body || target === document.documentElement;
+    const editing =
+      !!target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable === true);
     if (
       (event.ctrlKey || event.metaKey) &&
       !event.shiftKey &&
       event.key.toLowerCase() === "z" &&
       !this._dialog &&
       this._changes.length > 0 &&
-      !(target && ["INPUT", "TEXTAREA"].includes(target.tagName))
+      (nowhere || path.includes(this)) &&
+      !editing
     ) {
       event.preventDefault();
       this._undoChange();
@@ -2480,7 +2491,10 @@ export class EnergyFlowMapperPanel extends LitElement {
       }
       const rate = devices.find((d) => d.stat_consumption === stat)?.stat_rate;
       if (typeof rate === "string" && rate !== "") {
-        rates.push(rate);
+        // Two devices may share one power sensor: it counts once.
+        if (!rates.includes(rate)) {
+          rates.push(rate);
+        }
       } else {
         missing.push(stat);
       }

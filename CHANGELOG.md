@@ -11,6 +11,16 @@ and Home Assistant show when they offer the update.
 
 ## [Unreleased]
 
+### 🐛 Fixed
+
+- **Ctrl+Z stays in the panel:** pressing Ctrl+Z (Cmd+Z) in a Home Assistant dialog the panel
+  opened, such as a sensor's settings or a template editor, no longer takes back a change of
+  your draft.
+- **Sum meters count each sensor once:** when two devices share one power sensor, the power sum
+  of *Create sum meter* adds it once instead of twice.
+- **Card YAML:** an empty `title:` hides the header and an empty `root:` shows everything, as in
+  the editor; a number as title (`title: 2026`) works too. Before, the card showed an error.
+
 ## [0.13.0] - 2026-12-11
 
 > **Highlight:** the dashboard card takes **your colors** – pick them in the card editor so
