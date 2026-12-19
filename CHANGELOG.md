@@ -11,6 +11,11 @@ and Home Assistant show when they offer the update.
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-19
+
+> **Highlight:** small fixes – Ctrl+Z no longer reaches into Home Assistant's dialogs, a
+> shared power sensor counts once in a sum meter, and the card takes an empty title in YAML.
+
 ### 🐛 Fixed
 
 - **Ctrl+Z stays in the panel:** pressing Ctrl+Z (Cmd+Z) in a Home Assistant dialog the panel
@@ -20,6 +25,8 @@ and Home Assistant show when they offer the update.
   of *Create sum meter* adds it once instead of twice.
 - **Card YAML:** an empty `title:` hides the header and an empty `root:` shows everything, as in
   the editor; a number as title (`title: 2026`) works too. Before, the card showed an error.
+
+*Tested with Home Assistant 2026.10.4 and 2026.12.2 · minimum 2026.10.0*
 
 ## [0.13.0] - 2026-12-11
 
