@@ -25,6 +25,11 @@ diagram – sources at the top, your home in the middle, devices below – and l
 change it by drag and drop: which device is included in which, which sensor is your grid,
 solar, battery or water meter, and which meters are not used yet.
 
+Because it edits Home Assistant's own settings, Home Assistant shows the result everywhere:
+the energy dashboard's **Sankey card** draws the same tree, with each device flowing out of
+the one it is included in and the untracked rest of each circuit, and the device graphs
+count nothing twice.
+
 > [!NOTE]
 > **Beta.** Breaking changes are possible before 1.0. Every save keeps a backup of your
 > previous energy settings, so you can always go back.
