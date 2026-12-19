@@ -130,7 +130,13 @@ describe("card configuration", () => {
     // Gas devices (Home Assistant 2026.12 and newer) have a card too.
     expect(cardConfig({ kind: "gas" }).kind).toBe("gas");
     expect(() => cardConfig({ period: "year" })).toThrow("period must be one of");
-    expect(() => cardConfig({ title: 3 })).toThrow("title must be text");
+    expect(() => cardConfig({ title: { text: "x" } })).toThrow("title must be text");
+    expect(() => cardConfig({ root: true })).toThrow("root must be text");
+    // YAML gives an empty value as null and a year as a number: an empty title
+    // hides the header (as in the editor), an empty root shows everything.
+    expect(cardConfig({ title: null }).title).toBe("");
+    expect(cardConfig({ root: null }).root).toBeUndefined();
+    expect(cardConfig({ title: 2026 }).title).toBe("2026");
     // Colors never break a card: a wrong shape or value is dropped.
     expect(cardConfig({ colors: "red" }).colors).toBeUndefined();
     expect(cardConfig({ colors: ["red"] }).colors).toBeUndefined();

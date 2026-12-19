@@ -52,17 +52,31 @@ export function cardConfig(config: unknown): CardConfig {
   if (!CARD_ORIENTATIONS.includes(orientation as Orientation)) {
     throw new Error(`orientation must be one of: ${CARD_ORIENTATIONS.join(", ")}`);
   }
+  // YAML gives an empty value as null and a year as a number: an empty title
+  // hides the header (as the editor does), an empty root shows everything.
+  const text: Record<string, unknown> = {};
   for (const key of ["title", "root"]) {
-    if (raw[key] !== undefined && typeof raw[key] !== "string") {
+    const value = raw[key];
+    if (value === undefined || (value === null && key === "root")) {
+      continue;
+    }
+    if (value === null) {
+      text[key] = "";
+    } else if (typeof value === "number") {
+      text[key] = String(value);
+    } else if (typeof value === "string") {
+      text[key] = value;
+    } else {
       throw new Error(`${key} must be text`);
     }
   }
   // Colors never break a card: a wrong shape or value is dropped.
   const colors = colorMap(raw.colors, COLOR_KEYS);
   const sourceColors = colorMap(raw.source_colors, SOURCE_COLOR_KEYS);
-  const { colors: _colors, source_colors: _sourceColors, ...rest } = raw;
+  const { colors: _colors, source_colors: _sourceColors, title: _title, root: _root, ...rest } = raw;
   return {
     ...(rest as Partial<CardConfig>),
+    ...text,
     ...(colors ? { colors } : {}),
     ...(sourceColors ? { source_colors: sourceColors } : {}),
     type: String(raw.type ?? `custom:${CARD_TAG}`),
