@@ -5069,6 +5069,28 @@ export class EnergyFlowMapperPanel extends LitElement {
     </dialog>`;
   }
 
+  /** The button that closes a dialog without doing anything. */
+  private _closeButton(label: "cancel" | "close" = "cancel", cls = ""): TemplateResult {
+    return html`<button class=${cls || nothing} @click=${() => this._close()}>${this._t(label)}</button>`;
+  }
+
+  /** The name field of the rename and group dialogs, bound to `_renameValue`. */
+  private _nameField(placeholder = ""): TemplateResult {
+    return html`<label
+      >${this._t("name_label")}
+      <input
+        type="text"
+        .value=${this._renameValue}
+        placeholder=${placeholder || nothing}
+        @input=${(e: Event) => (this._renameValue = (e.target as HTMLInputElement).value)}
+      />
+    </label>`;
+  }
+
+  private _nameTakenWarning(name: string): TemplateResult {
+    return html`<p class="warning">${this._t("error_group_name_taken", { stat: name })}</p>`;
+  }
+
   private _close(): void {
     // A sum opened again checks its members again.
     this._resetSumCheck();
@@ -5288,7 +5310,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       ${dialog.error ? html`<p class="warning sum-error">${dialog.error}</p>` : nothing}
       ${why ? html`<p class="hint sum-why">${why}</p>` : nothing}
       <div class="dialog-actions">
-        <button @click=${() => this._close()}>${this._t("cancel")}</button>
+        ${this._closeButton()}
         <button class="primary" ?disabled=${disabled} @click=${() => this._createSum(dialog)}>
           ${this._busy ? this._t("creating") : this._t("sum_create_button")}
         </button>
@@ -5588,7 +5610,7 @@ export class EnergyFlowMapperPanel extends LitElement {
             ${devices.some((d) => d.included_in_stat === dialog.stat)
               ? html`<p class="hint">${this._t("remove_hint")}</p>`
               : nothing}
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
           </div>`;
       }
       case "move": {
@@ -5603,7 +5625,7 @@ export class EnergyFlowMapperPanel extends LitElement {
             this._change({ type: "move", stat: dialog.stat, parent, ...this._kind() });
           })}
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
           </div>`;
       }
       case "add": {
@@ -5621,7 +5643,7 @@ export class EnergyFlowMapperPanel extends LitElement {
             this._addCandidate(dialog.stat, parent);
           })}
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
           </div>`;
       }
       case "replace": {
@@ -5665,24 +5687,16 @@ export class EnergyFlowMapperPanel extends LitElement {
                 )}
               </ul>`}
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
           </div>`;
       }
       case "rename": {
         const name = this._name(dialog.stat, devices);
         return html`<h2>${this._t("rename_title", { name })}</h2>
-          <label
-            >${this._t("name_label")}
-            <input
-              type="text"
-              .value=${this._renameValue}
-              placeholder=${this._snapshot?.stats[dialog.stat]?.name ?? ""}
-              @input=${(e: Event) => (this._renameValue = (e.target as HTMLInputElement).value)}
-            />
-          </label>
+          ${this._nameField(this._snapshot?.stats[dialog.stat]?.name ?? "")}
           <p class="hint">${this._t("name_hint")}</p>
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
             <button
               class="primary"
               @click=${() => {
@@ -5705,13 +5719,13 @@ export class EnergyFlowMapperPanel extends LitElement {
           return html`<h2>${this._t("confirm_title")}</h2>
             <p>${this._t("checking")}</p>
             <div class="dialog-actions">
-              <button class="cancel" @click=${() => this._close()}>${this._t("cancel")}</button>
+              ${this._closeButton("cancel", "cancel")}
             </div>`;
         }
         return html`<h2>${this._t("confirm_title")}</h2>
           ${this._renderCheck(result)}
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
             <button
               class="primary"
               ?disabled=${!result.valid || this._busy}
@@ -5753,7 +5767,7 @@ export class EnergyFlowMapperPanel extends LitElement {
                 )}
               </ul>`}
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("close")}</button>
+            ${this._closeButton("close")}
           </div>`;
       case "restore": {
         const date = formatDateTime(this.hass, dialog.backup.created);
@@ -5761,7 +5775,7 @@ export class EnergyFlowMapperPanel extends LitElement {
           <p>${this._t(dialog.undo ? "undo_confirm" : "restore_confirm", { date })}</p>
           ${this._changes.length ? html`<p class="warning">${this._t("draft_lost")}</p>` : nothing}
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
             <button
               class="primary"
               ?disabled=${this._busy}
@@ -5778,14 +5792,14 @@ export class EnergyFlowMapperPanel extends LitElement {
           return html`${title}
             <p>${this._t("checking")}</p>
             <div class="dialog-actions">
-              <button class="cancel" @click=${() => this._close()}>${this._t("cancel")}</button>
+              ${this._closeButton("cancel", "cancel")}
             </div>`;
         }
         return html`${title}
           ${result.changed ? this._renderCheck(result) : html`<p>${this._t("import_unchanged")}</p>`}
           ${result.changed && this._changes.length ? html`<p class="warning">${this._t("draft_lost")}</p>` : nothing}
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
             <button
               class="primary"
               ?disabled=${!result.valid || !result.changed || this._busy}
@@ -5856,7 +5870,7 @@ export class EnergyFlowMapperPanel extends LitElement {
             >
               ${this._t("open_energy_settings")}
             </button>
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
           </div>`;
       }
       case "assign":
@@ -5869,7 +5883,7 @@ export class EnergyFlowMapperPanel extends LitElement {
           ${dialog.role === "import" ? this._powerOnlyGridStats().map((stat) => this._renderHaIssues(stat)) : nothing}
           ${this._sensorList([], (stat) => this._assign(dialog.role, stat, dialog.replace ?? null))}
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
           </div>`;
       case "battery":
         return html`<h2>${this._t("battery_title")}</h2>
@@ -5884,7 +5898,7 @@ export class EnergyFlowMapperPanel extends LitElement {
             });
           })}
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
           </div>`;
       case "integral": {
         const name = this._info(dialog.stat)?.name || dialog.stat;
@@ -5900,7 +5914,7 @@ export class EnergyFlowMapperPanel extends LitElement {
             })}
           </p>
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
             <button
               class="primary"
               ?disabled=${this._busy}
@@ -5931,12 +5945,12 @@ export class EnergyFlowMapperPanel extends LitElement {
           >
             ${icon("refresh")} ${this._t("reload")}
           </button>
-          <button @click=${() => this._close()}>${this._t("close")}</button>
+          ${this._closeButton("close")}
         </div>`;
       case "candidates":
         return html`${this._renderCandidates()}
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("close")}</button>
+            ${this._closeButton("close")}
           </div>`;
       case "export":
         return html`<h2>${this._t("export_title")}</h2>
@@ -5951,7 +5965,7 @@ export class EnergyFlowMapperPanel extends LitElement {
           </label>
           <p class="hint">${this._t("export_hide_hint")}</p>
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
             <button class="primary" @click=${() => void this._saveImage(dialog.hideNames)}>
               ${this._t("export_save")}
             </button>
@@ -5982,7 +5996,7 @@ export class EnergyFlowMapperPanel extends LitElement {
                   </button>
                   <button @click=${() => this._openSum({ group: group.id })}>${this._t("sum_create")}</button>`
               : nothing}
-            <button @click=${() => this._close()}>${this._t("close")}</button>
+            ${this._closeButton("close")}
           </div>`;
       }
       case "group_rename": {
@@ -5991,17 +6005,10 @@ export class EnergyFlowMapperPanel extends LitElement {
         const taken =
           name !== "" && this._groups.some((g) => g.id !== dialog.id && g.parent === group?.parent && g.name === name);
         return html`<h2>${this._t("rename_title", { name: group?.name ?? "" })}</h2>
-          <label
-            >${this._t("name_label")}
-            <input
-              type="text"
-              .value=${this._renameValue}
-              @input=${(e: Event) => (this._renameValue = (e.target as HTMLInputElement).value)}
-            />
-          </label>
-          ${taken ? html`<p class="warning">${this._t("error_group_name_taken", { stat: name })}</p>` : nothing}
+          ${this._nameField()}
+          ${taken ? this._nameTakenWarning(name) : nothing}
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
             <button
               class="primary"
               ?disabled=${!group || !name || taken || name === group.name}
@@ -6049,7 +6056,7 @@ export class EnergyFlowMapperPanel extends LitElement {
                 ${this._name(d.stat_consumption, devices)}
               </button>`,
             )}
-            <button class="cancel" @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton("cancel", "cancel")}
           </div>`;
       }
       case "solar_place": {
@@ -6079,7 +6086,7 @@ export class EnergyFlowMapperPanel extends LitElement {
                   ${this._t("replace_with")}
                 </button>`
               : nothing}
-            <button class="cancel" @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton("cancel", "cancel")}
           </div>`;
       }
       case "group_name": {
@@ -6087,17 +6094,10 @@ export class EnergyFlowMapperPanel extends LitElement {
         const parent = this._selectionParent();
         const taken = name !== "" && this._groups.some((g) => g.parent === parent && g.name === name);
         return html`<h2>${this._t("group_name_title")}</h2>
-          <label
-            >${this._t("name_label")}
-            <input
-              type="text"
-              .value=${this._renameValue}
-              @input=${(e: Event) => (this._renameValue = (e.target as HTMLInputElement).value)}
-            />
-          </label>
-          ${taken ? html`<p class="warning">${this._t("error_group_name_taken", { stat: name })}</p>` : nothing}
+          ${this._nameField()}
+          ${taken ? this._nameTakenWarning(name) : nothing}
           <div class="dialog-actions">
-            <button @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton()}
             <button class="primary" ?disabled=${!name || taken} @click=${() => this._groupSelection(name)}>
               ${this._t("ok")}
             </button>
@@ -6107,7 +6107,7 @@ export class EnergyFlowMapperPanel extends LitElement {
         return html`<h2>${this._t("discard_title")}</h2>
           <p>${this._t("discard_confirm", { count: formatNumber(this.hass, this._changeCount()) })}</p>
           <div class="dialog-actions">
-            <button class="cancel" @click=${() => this._close()}>${this._t("cancel")}</button>
+            ${this._closeButton("cancel", "cancel")}
             <button
               class="danger"
               @click=${() => {
@@ -6128,7 +6128,7 @@ export class EnergyFlowMapperPanel extends LitElement {
                   ${this._t("actions", { name: this._name(this._selected) })}
                 </button>`
               : nothing}
-            <button @click=${() => this._close()}>${this._t("close")}</button>
+            ${this._closeButton("close")}
           </div>`;
     }
   }
