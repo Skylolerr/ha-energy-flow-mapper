@@ -25,6 +25,7 @@ from custom_components.energy_flow_mapper.hierarchy import (
     card_ha_issues,
     child_pairs,
     counted_twice,
+    counting_rests,
     diff,
     ha_issues,
     has_errors,
@@ -39,9 +40,12 @@ from custom_components.energy_flow_mapper.hierarchy import (
     plausibility,
     power_stats,
     prefs_hash,
+    rest_inputs,
+    rest_parent,
     source_energy_stats,
     source_kind,
     source_roles,
+    stale_rests,
     summarize,
     tree_depth,
     untracked,
@@ -2503,3 +2507,185 @@ def test_counted_twice_ignores_subtracted() -> None:
     )
     inputs = {"sensor.gross": ["sensor.meter", "sensor.solar"]}
     assert counted(roots, inputs) == [("sensor.meter", "sensor.gross")]
+
+
+# --- rest devices ------------------------------------------------------------
+
+
+def _rest_prefs(
+    devices: list[dict[str, Any]], sources: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    return prefs(devices, energy_sources=sources or [])
+
+
+def test_rest_parent() -> None:
+    assert rest_parent(device("r")) == HOME
+    assert rest_parent(device("r", "p")) == "p"
+    assert rest_parent({"stat_consumption": "r", "included_in_stat": None}) == HOME
+
+
+def test_rest_inputs_of_a_device() -> None:
+    data = _rest_prefs(
+        [
+            device("p", stat_rate="p_w"),
+            device("a", "p", stat_rate="a_w"),
+            device("b", "p"),
+            device("r", "p"),
+        ]
+    )
+    got = rest_inputs(data, "p", ["r"])
+    assert got.energy == [("p", 1), ("a", -1), ("b", -1)]
+    assert got.power is None
+    assert got.power_reason == "no_power"
+    assert got.energy_reason is None
+
+
+def test_rest_inputs_power_when_all_have_one() -> None:
+    data = _rest_prefs(
+        [
+            device("p", stat_rate="p_w"),
+            device("a", "p", stat_rate="a_w"),
+            device("b", "p", stat_rate="b_w"),
+            device("r", "p", stat_rate="r_w"),
+        ]
+    )
+    got = rest_inputs(data, "p", ["r"])
+    assert got.power == [("p_w", 1), ("a_w", -1), ("b_w", -1)]
+    assert got.power_reason is None
+    # The parent itself needs a power sensor too.
+    data["device_consumption"][0].pop("stat_rate")
+    assert rest_inputs(data, "p", ["r"]).power_reason == "no_power"
+
+
+def test_rest_inputs_of_home_calculated() -> None:
+    data = _rest_prefs(
+        [device("t1", stat_rate="t1_w"), device("t2"), device("c", "t1"), device("r")],
+        deepcopy(SOURCES_FOR_HOME),
+    )
+    got = rest_inputs(data, HOME, ["r"])
+    assert got.energy == [
+        ("sensor.imp", 1),
+        ("sensor.exp", -1),
+        ("sensor.pv", 1),
+        ("sensor.out", 1),
+        ("sensor.in", -1),
+        ("t1", -1),
+        ("t2", -1),
+    ]
+    # Without a home meter there is no power for Home.
+    assert got.power is None
+    assert got.power_reason == "no_power"
+
+
+def test_rest_inputs_of_home_with_a_battery_per_direction() -> None:
+    data = _rest_prefs([device("t"), device("r")], [deepcopy(DIRECTION_BATTERY)])
+    # Without a grid import nothing can be calculated.
+    assert rest_inputs(data, HOME, ["r"]).energy_reason == "no_home"
+    data = _rest_prefs(
+        [device("t"), device("r")],
+        [{"type": "grid", "stat_energy_from": "g"}, deepcopy(DIRECTION_BATTERY)],
+    )
+    assert rest_inputs(data, HOME, ["r"]).energy == [
+        ("g", 1),
+        ("sensor.bat_from_grid", -1),
+        ("sensor.bat_from_solar", -1),
+        ("sensor.bat_to_home", 1),
+        ("sensor.bat_to_grid", 1),
+        ("t", -1),
+    ]
+
+
+def test_rest_inputs_of_home_with_home_meter() -> None:
+    sources = [deepcopy(HOME_SOURCE), *deepcopy(SOURCES_FOR_HOME)]
+    data = _rest_prefs(
+        [device("t1", stat_rate="t1_w"), device("t2", stat_rate="t2_w"), device("r")],
+        sources,
+    )
+    got = rest_inputs(data, HOME, ["r"])
+    assert got.energy == [("sensor.main_meter", 1), ("t1", -1), ("t2", -1)]
+    assert got.power == [
+        ("sensor.main_meter_power", 1),
+        ("t1_w", -1),
+        ("t2_w", -1),
+    ]
+    # A home meter without a power sensor gives no power.
+    sources[0].pop("stat_rate")
+    no_rate = _rest_prefs(data["device_consumption"], sources)
+    assert rest_inputs(no_rate, HOME, ["r"]).power_reason == "no_power"
+
+
+def test_rest_inputs_reasons() -> None:
+    data = _rest_prefs([device("p"), device("a", "p"), device("r", "p")])
+    assert rest_inputs(data, "gone", ["r"]).energy_reason == "no_parent"
+    # A water device is no electricity device.
+    water = prefs(
+        [device("p"), device("r", "p")], device_consumption_water=[device("w")]
+    )
+    assert rest_inputs(water, "w", []).energy_reason == "no_parent"
+    only_rest = rest_inputs(water, "p", ["r"])
+    assert only_rest.energy_reason == "no_children"
+    assert (only_rest.energy, only_rest.power) == (None, None)
+    assert only_rest.power_reason == "no_children"
+    got = rest_inputs(data, "p", ["r"], external=["a"])
+    assert (got.energy, got.energy_reason) == (None, "external")
+    assert rest_inputs(data, "p", ["r"], external=["p"]).energy_reason == "external"
+    assert rest_inputs(data, "p", ["r"], external=["x"]).energy_reason is None
+    got = rest_inputs(data, "p", ["r"], daily=["a"])
+    assert (got.energy, got.energy_reason) == (None, "daily")
+    # A rest is no child, so a daily rest does not matter.
+    assert rest_inputs(data, "p", ["r"], daily=["r"]).energy_reason is None
+    # External wins over daily.
+    both = rest_inputs(data, "p", ["r"], external=["p"], daily=["a"])
+    assert both.energy_reason == "external"
+    # Home: nothing to calculate from.
+    home = _rest_prefs([device("t"), device("r")])
+    assert rest_inputs(home, HOME, ["r"]).energy_reason == "no_home"
+    assert rest_inputs(home, HOME, ["r", "t"]).energy_reason == "no_children"
+    with_home = _rest_prefs(home["device_consumption"], [deepcopy(HOME_SOURCE)])
+    got = rest_inputs(with_home, HOME, ["r"], external=["sensor.main_meter"])
+    assert got.energy_reason == "external"
+    assert rest_inputs(with_home, HOME, ["r"], daily=["t"]).energy_reason == "daily"
+
+
+def test_stale_rests() -> None:
+    devices = [
+        device("p"),
+        device("a", "p"),
+        device("r_p", "p"),
+        device("q"),
+        device("r_q", "q"),
+        device("r_gone", "gone"),
+        device("r_home"),
+    ]
+    rests = ["r_p", "r_q", "r_gone", "r_home"]
+    # q is left with its rest only, "gone" is no device; Home has p and q.
+    assert stale_rests(_rest_prefs(devices), rests) == ["r_q", "r_gone"]
+    # Home with nothing but rests is stale too.
+    only = [device("r_home"), device("r2_home")]
+    assert stale_rests(_rest_prefs(only), ["r_home", "r2_home"]) == [
+        "r_home",
+        "r2_home",
+    ]
+    # Rests that are not (or no longer) in the list are not reported.
+    assert stale_rests(_rest_prefs(devices), ["missing"]) == []
+    assert stale_rests(_rest_prefs([]), ["r_home"]) == []
+
+
+def test_counting_rests_first_wins() -> None:
+    data = _rest_prefs(
+        [
+            device("p"),
+            device("r2", "p"),
+            device("r1", "p"),
+            device("h2"),
+            device("h1"),
+            device("q"),
+            device("r_q", "q"),
+        ]
+    )
+    assert counting_rests(data, ["r1", "r2", "h1", "h2", "r_q", "unknown"]) == {
+        "p": "r1",
+        HOME: "h1",
+        "q": "r_q",
+    }
+    assert counting_rests(data, []) == {}

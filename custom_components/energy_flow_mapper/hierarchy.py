@@ -1242,6 +1242,157 @@ def home_plausibility(
     return None
 
 
+# --- rest devices -------------------------------------------------------------
+# A rest device carries the untracked consumption of its parent (or of Home):
+# the parent's meter minus its other children. Which devices are rest devices is
+# not in the preferences; the caller passes their statistics as `rests`.
+
+# One term of a rest formula: an energy or power statistic and its sign.
+type Term = tuple[str, int]
+
+
+@dataclass(frozen=True)
+class RestInputs:
+    """The terms of a rest device's formulas, or why one cannot be computed.
+
+    A list is None exactly when its reason is set. Reasons: `no_parent`,
+    `no_children`, `no_home`, `external`, `daily` and (power only) `no_power`.
+    """
+
+    energy: list[Term] | None
+    power: list[Term] | None
+    energy_reason: str | None
+    power_reason: str | None
+
+
+def rest_parent(device: Device) -> str:
+    """Return the statistic a rest device belongs to, `HOME` without a parent."""
+    return device.get(PARENT) or HOME
+
+
+def _home_terms(sources: Sequence[Mapping[str, Any]]) -> list[Term]:
+    """Return the energy terms of Home: its meter, or the calculated sources."""
+    stats = home_stats(sources)
+    if len(stats) == 1 and any(
+        source.get("type") == "home" and source.get(TO) == stats[0]
+        for source in sources
+    ):
+        return [(stats[0], 1)]
+    return [
+        (stat, _HOME_SIGNS[role])
+        for role, stat in source_roles(sources)
+        if role in _HOME_SIGNS
+    ]
+
+
+def _home_rate(sources: Sequence[Mapping[str, Any]]) -> str | None:
+    """Return the power sensor of the home meter, if there is one."""
+    for source in sources:
+        if source.get("type") == "home" and isinstance(source.get(TO), str):
+            rate = source.get(RATE)
+            return rate if isinstance(rate, str) and rate else None
+    return None
+
+
+def _rest_children(
+    devices: Sequence[Device], parent: str, rests: Collection[str]
+) -> list[Device] | None:
+    """Return the devices a rest of `parent` is subtracted from, None without parent."""
+    roots = build_tree(devices)
+    if parent == HOME:
+        return [node.device for node in roots if node.stat not in rests]
+    for node in walk(roots):
+        if node.stat == parent:
+            return [c.device for c in node.children if c.stat not in rests]
+    return None
+
+
+def rest_inputs(
+    prefs: Prefs,
+    parent: str,
+    rests: Collection[str],
+    *,
+    external: Collection[str] = (),
+    daily: Collection[str] = (),
+) -> RestInputs:
+    """Return the formula terms of the rest device of `parent` (a stat or `HOME`).
+
+    Energy is the parent's meter minus each of its children that is no rest
+    device; power is the same over the power sensors. Home's meter is the home
+    meter or the calculated sources. `external` are statistics that are no
+    recorder-backed energy sensors and `daily` those that reset every day; a
+    formula over them would be wrong, so there is none.
+    """
+    devices: Sequence[Device] = prefs.get(KEY_DEVICES) or []
+    sources: Sequence[Mapping[str, Any]] = prefs.get(KEY_SOURCES) or []
+    children = _rest_children(devices, parent, rests)
+    reason: str | None = None
+    if children is None:
+        reason = "no_parent"
+    elif not children:
+        reason = "no_children"
+    elif parent == HOME and not home_stats(sources):
+        reason = "no_home"
+    if reason is not None or children is None:
+        return RestInputs(None, None, reason, reason)
+
+    if parent == HOME:
+        energy = _home_terms(sources)
+        own_rate = _home_rate(sources)
+    else:
+        energy = [(parent, 1)]
+        own_rate = next((d.get(RATE) for d in devices if d[STAT] == parent), None)
+    energy += [(child[STAT], -1) for child in children]
+
+    if any(stat in external for stat, _ in energy):
+        reason = "external"
+    elif any(child[STAT] in daily for child in children):
+        reason = "daily"
+    if reason is not None:
+        return RestInputs(None, None, reason, reason)
+
+    power: list[Term] = []
+    for rate, sign in [(own_rate, 1), *((c.get(RATE), -1) for c in children)]:
+        if not isinstance(rate, str) or not rate:
+            return RestInputs(energy, None, None, "no_power")
+        power.append((rate, sign))
+    return RestInputs(energy, power, None, None)
+
+
+def stale_rests(prefs: Prefs, rests: Collection[str]) -> list[str]:
+    """Return the rest devices that have lost their purpose, in device order.
+
+    A rest is stale when its parent is no electricity device any more (Home
+    never goes) or when nothing is left to subtract from the parent.
+    """
+    devices: Sequence[Device] = prefs.get(KEY_DEVICES) or []
+    stale: list[str] = []
+    seen: set[str] = set()
+    for device in devices:
+        stat = device[STAT]
+        if stat not in rests or stat in seen:
+            continue
+        seen.add(stat)
+        children = _rest_children(devices, rest_parent(device), rests)
+        if not children:
+            stale.append(stat)
+    return stale
+
+
+def counting_rests(prefs: Prefs, rests: Sequence[str]) -> dict[str, str]:
+    """Return the rest that counts for each parent: the first in `rests` order.
+
+    Later rest devices of the same parent are ignored, so nothing is counted
+    twice.
+    """
+    parents = {d[STAT]: rest_parent(d) for d in reversed(prefs.get(KEY_DEVICES) or [])}
+    counting: dict[str, str] = {}
+    for stat in rests:
+        if stat in parents:
+            counting.setdefault(parents[stat], stat)
+    return counting
+
+
 # Home Assistant's issue types that our own checks already report for the
 # same statistic; HA's message is then not shown a second time.
 _OWN_COVERS: dict[str, IssueCode] = {
