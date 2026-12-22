@@ -4059,6 +4059,57 @@ async def test_get_reports_rest_status(
     }
 
 
+async def test_rest_devices_hold_nothing_for_the_checks(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """A rest device counts its parent with a plus sign, but contains nothing.
+
+    Its parent is not counted twice (in the draft's check nor after the
+    save), no free sensor is part of it, and the rest of Home, which counts
+    the solar with a plus sign, holds no solar.
+    """
+    await _create_rest(hass, hass_ws_client)
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/validate",
+        base_hash=await current_hash(hass_ws_client, hass),
+        changes=[ADD_REST],
+    )
+    assert response["success"], response
+    assert [i["code"] for i in response["result"]["issues"]] == []
+    await _save(hass, hass_ws_client, ADD_REST)
+    for meter, state in (
+        ("sensor.grid_import", "20.0"),
+        ("sensor.grid_export", "2.0"),
+        ("sensor.solar_energy", "5.0"),
+        ("sensor.battery_out", "1.0"),
+        ("sensor.battery_in", "1.0"),
+        ("sensor.garage_energy", "3.0"),
+    ):
+        _meter(hass, meter, state=state)
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/create_rest_device",
+        parent="home",
+        name="Home rest",
+        power_name="Home rest power",
+    )
+    assert response["success"], response
+    home_rest = response["result"]["entity_id"]
+    await _save(hass, hass_ws_client, {"type": "add", "stat": home_rest})
+    result = (await send(hass_ws_client, hass, type=f"{DOMAIN}/get"))["result"]
+    assert [i["code"] for i in result["issues"]] == []
+    assert REST not in result["inputs"]
+    assert home_rest not in result["inputs"]
+    assert home_rest not in result["solar_holds"]
+    assert home_rest not in result["solar_counted"]
+    assert {c["contained_in"] for c in result["candidates"]} <= {None}
+
+
 async def test_delete_rest_helpers_only_when_not_in_settings(
     hass: HomeAssistant,
     hass_ws_client: WebSocketGenerator,

@@ -31,6 +31,7 @@ from .meter_inputs import (
     Cache,
     MeterInputs,
     direct_inputs,
+    hold_nothing,
     meter_inputs,
     turned_inputs,
 )
@@ -158,7 +159,8 @@ class SolarHolds:
 
     `sources` keeps the solar of each solar source (by its statistic): its
     statistic, its power and what they are made of, without the solar terms.
-    Without `helpers` no helper of ours is known.
+    Without `helpers` no helper of ours is known; with them, our rest
+    helpers hold nothing (`meter_inputs.hold_nothing`).
     """
 
     def __init__(
@@ -171,6 +173,9 @@ class SolarHolds:
         """Read the solar of the saved settings and of our recorded helpers."""
         self._hass = hass
         self._cache: Cache = {} if cache is None else cache
+        # A rest helper holds no solar, though it may count one (Home's).
+        if helpers is not None:
+            hold_nothing(self._cache, helpers.rest_entities())
         solars = {
             str(source["stat_energy_from"]): {
                 stat

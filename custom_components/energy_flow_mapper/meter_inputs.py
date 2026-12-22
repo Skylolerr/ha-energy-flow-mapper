@@ -318,6 +318,18 @@ def _direct(hass: HomeAssistant, entity_id: str) -> _Direct:
     return _NOTHING
 
 
+def hold_nothing(cache: Cache, entities: Iterable[str]) -> Cache:
+    """Return `cache` with the helpers behind `entities` holding nothing.
+
+    For our rest helpers: they read their parent with a plus sign, but they
+    are what the parent counts beyond its children, so no meter is in them
+    (no device counted twice, no free sensor part of them, no solar held).
+    """
+    for entity in entities:
+        cache[entity] = _NOTHING
+    return cache
+
+
 def _cached(hass: HomeAssistant, entity_id: str, cache: Cache) -> _Direct:
     """Return the direct inputs, read once per cache; an error gives unknown."""
     if entity_id not in cache:

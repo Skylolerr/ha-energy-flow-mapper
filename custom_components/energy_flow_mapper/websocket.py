@@ -122,7 +122,7 @@ from .hints import (
     meter_stats,
 )
 from .integral import async_create_integral
-from .meter_inputs import Cache, counted_inputs
+from .meter_inputs import Cache, counted_inputs, hold_nothing
 from .models import EnergyFlowMapperData
 from .solar_setup import Choices, Role, async_create, async_plan
 from .stats_probe import async_probe
@@ -353,6 +353,15 @@ def _issues(hass: HomeAssistant, prefs: Prefs) -> list[Any]:
     return validate(prefs, async_stat_units(hass, prefs), DEVICE_UNITS)
 
 
+def _cache(runtime: EnergyFlowMapperData) -> Cache:
+    """Return a `meter_inputs` cache for one request: rest helpers hold nothing.
+
+    A rest helper reads its parent with a plus sign, but it is what the parent
+    counts beyond its children: the parent is not counted twice by it.
+    """
+    return hold_nothing({}, runtime.helpers.rest_entities())
+
+
 def _checked_issues(hass: HomeAssistant, prefs: Prefs, cache: Cache) -> list[Issue]:
     """Return `_issues` plus the devices counted twice, for a check.
 
@@ -473,8 +482,9 @@ async def websocket_get(
     groups = clean_groups(runtime.groups.groups(), prefs)
     external = await async_external_statistics(hass)
     stats = async_stats_info(hass, prefs, external)
-    # What each helper holds is read once for the whole answer.
-    cache: Cache = {}
+    # What each helper holds is read once for the whole answer; our rest
+    # helpers hold nothing.
+    cache = _cache(runtime)
     candidates, water, gas = (
         async_candidates(hass, prefs, kind, cache)
         + async_external_candidates(hass, prefs, external, kind)
@@ -580,7 +590,7 @@ async def websocket_validate(
     runtime = _runtime(hass)
     prefs, groups = await _async_current(hass, runtime, msg[ATTR_BASE_HASH])
     new, new_groups = _apply(prefs, groups, msg[ATTR_CHANGES])
-    cache: Cache = {}
+    cache = _cache(runtime)
     before = _checked_issues(hass, prefs, cache)
     issues = _checked_issues(hass, new, cache)
     rejected = energy_access.schema_error(
@@ -1609,7 +1619,7 @@ async def websocket_import_check(
     # A file is not checked like a draft: its lists may be malformed, so
     # Home Assistant's schemas come first and the hierarchy only after them.
     rejected = energy_access.schema_error(update)
-    cache: Cache = {}
+    cache = _cache(runtime)
     before = _checked_issues(hass, prefs, cache)
     issues = _checked_issues(hass, new, cache) if rejected is None else []
     groups_changed = False

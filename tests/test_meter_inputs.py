@@ -12,6 +12,7 @@ from homeassistant.helpers.template import Template
 from custom_components.energy_flow_mapper.device_rules import Method
 from custom_components.energy_flow_mapper.meter_inputs import (
     counted_inputs,
+    hold_nothing,
     meter_inputs,
 )
 from custom_components.energy_flow_mapper.solar_setup import gross_energy_template
@@ -265,6 +266,21 @@ async def test_inputs_recursive_sum_of_template(hass: HomeAssistant) -> None:
         "entities": {"sensor.i", "sensor.s", "sensor.t", A, B, C},
         "signed_known": True,
         "subtracted": set(),
+    }
+
+
+async def test_hold_nothing_leaves_a_helper_out(hass: HomeAssistant) -> None:
+    """A helper marked so holds nothing, also as the input of another one."""
+    _template(
+        hass, "sensor.rest", "{{ states('sensor.a') | float - states('sensor.b') }}"
+    )
+    _group(hass, "sensor.s", ["sensor.rest", C])
+    assert meter_inputs(hass, "sensor.rest")["entities"] == {A, B}
+    cache = hold_nothing({}, ["sensor.rest"])
+    assert meter_inputs(hass, "sensor.rest", cache)["entities"] == set()
+    assert meter_inputs(hass, "sensor.s", cache)["entities"] == {"sensor.rest", C}
+    assert counted_inputs(hass, ["sensor.rest", "sensor.s"], cache) == {
+        "sensor.s": [C, "sensor.rest"]
     }
 
 
