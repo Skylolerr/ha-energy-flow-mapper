@@ -52,8 +52,17 @@ export function restChildren(prefs: RestPrefs, parent: string, rests: readonly s
 }
 
 /**
+ * Every energy input of a rest of `parent` (the parent's meter or Home's
+ * sources, then the children), or none: what the dialog checks for daily
+ * resets.
+ */
+export function restInputStats(prefs: RestPrefs, parent: string, rests: readonly string[]): string[] {
+  return (restInputs(prefs, parent, rests).energy ?? []).map(([stat]) => stat);
+}
+
+/**
  * What a rest of `parent` can count in the draft, as the backend checks it:
- * an input a helper cannot read is external, and `daily` are the children that
+ * an input a helper cannot read is external, and `daily` are the inputs that
  * reset every day (default: those the last load knows as such). A power
  * sensor that is no entity gives no power.
  */
@@ -70,7 +79,7 @@ export function restCheck(
   }
   const external = first.energy.map(([stat]) => stat).filter((stat) => !readable(stat, info));
   const resetting =
-    daily ?? first.energy.filter(([stat, sign]) => sign < 0 && info(stat)?.daily_reset === true).map(([stat]) => stat);
+    daily ?? first.energy.filter(([stat]) => info(stat)?.daily_reset === true).map(([stat]) => stat);
   const inputs = restInputs(prefs, parent, rests, { external, daily: resetting });
   if (inputs.power !== null && !inputs.power.every(([stat]) => ENTITY_ID.test(stat))) {
     return { ...inputs, power: null, powerReason: "no_power" };

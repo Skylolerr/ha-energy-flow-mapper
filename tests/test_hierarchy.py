@@ -2647,6 +2647,22 @@ def test_rest_inputs_reasons() -> None:
     assert rest_inputs(with_home, HOME, ["r"], daily=["t"]).energy_reason == "daily"
 
 
+def test_rest_inputs_daily_on_any_input() -> None:
+    """A parent, a home meter or a source resetting every day is as bad as a child."""
+    data = _rest_prefs([device("p"), device("a", "p"), device("r", "p")])
+    got = rest_inputs(data, "p", ["r"], daily=["p"])
+    assert (got.energy, got.energy_reason) == (None, "daily")
+    calc = _rest_prefs([device("t"), device("r")], deepcopy(SOURCES_FOR_HOME))
+    for stat in ("sensor.imp", "sensor.exp", "sensor.pv", "sensor.out", "sensor.in"):
+        assert rest_inputs(calc, HOME, ["r"], daily=[stat]).energy_reason == "daily"
+    sources = [deepcopy(HOME_SOURCE), *deepcopy(SOURCES_FOR_HOME)]
+    meter = _rest_prefs([device("t"), device("r")], sources)
+    got = rest_inputs(meter, HOME, ["r"], daily=["sensor.main_meter"])
+    assert got.energy_reason == "daily"
+    # With a home meter the sources are no input, so they do not matter.
+    assert rest_inputs(meter, HOME, ["r"], daily=["sensor.pv"]).energy_reason is None
+
+
 def test_stale_rests() -> None:
     devices = [
         device("p"),

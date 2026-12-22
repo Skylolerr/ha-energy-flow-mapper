@@ -53,6 +53,7 @@ import {
   restBlocked,
   restCheck,
   restChildren,
+  restInputStats,
   restPowerLost,
   type RestPrefs,
   restStats,
@@ -686,10 +687,11 @@ export class EnergyFlowMapperPanel extends LitElement {
         void this._checkSum(missing);
       }
     }
-    // The devices an open rest dialog subtracts are checked the same way.
+    // Every meter an open rest dialog counts (the parent or Home's sources, and
+    // the devices it subtracts) is checked the same way.
     if (this._dialog?.kind === "rest") {
       const { evidence, failed, pending } = this._sumCheck;
-      const missing = restChildren(this._restPrefs(), this._dialog.parent, [...this._rests()]).filter(
+      const missing = restInputStats(this._restPrefs(), this._dialog.parent, [...this._rests()]).filter(
         (stat) => !(stat in evidence) && !failed.includes(stat) && !pending.includes(stat),
       );
       if (missing.length > 0) {
@@ -5348,13 +5350,14 @@ export class EnergyFlowMapperPanel extends LitElement {
     const rests = [...this._rests()];
     const info = (stat: string) => this._info(stat);
     const children = restChildren(prefs, dialog.parent, rests);
+    const all = restInputStats(prefs, dialog.parent, rests);
     const check = this._sumCheck;
-    const periodic = sumPeriodic(this._sumContext(), check, children);
+    const periodic = sumPeriodic(this._sumContext(), check, all);
     const daily = periodic.map(({ stat }) => stat);
     const reason = restBlocked(prefs, dialog.parent, rests, info, daily);
     const inputs = restCheck(prefs, dialog.parent, rests, info, daily);
-    const checking = children.some((stat) => !(stat in check.evidence) && !check.failed.includes(stat));
-    const failed = children.some((stat) => check.failed.includes(stat));
+    const checking = all.some((stat) => !(stat in check.evidence) && !check.failed.includes(stat));
+    const failed = all.some((stat) => check.failed.includes(stat));
     const name = this._renameValue.trim();
     const home = dialog.parent === HOME_ID;
     const parentName = this._restParentName(dialog.parent);

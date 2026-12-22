@@ -375,8 +375,9 @@ dashboard.
   Home, that takes a home meter with a power sensor and a power sensor on every top-level
   device. If that becomes true later, *Add power* in the device's menu adds it.
 - It is not offered when an external statistic is involved (a helper cannot read it), a
-  device below starts again at 0 every day, or – for Home – the home consumption is not
-  known.
+  meter it would count starts again at 0 every day (the device itself, a device below or,
+  for Home, a source such as a solar's daily yield), or – for Home – the home consumption
+  is not known.
 
 **It follows your settings.** Add, move or remove devices – in the panel, on Home
 Assistant's energy page, by a restore or an import – and the formula follows without a

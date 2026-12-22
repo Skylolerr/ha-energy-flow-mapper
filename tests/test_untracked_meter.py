@@ -1124,6 +1124,66 @@ async def test_sync_counts_nothing_for_a_daily_child(
     assert untracked_meter.rest_status(runtime, prefs)[REST]["problem"] is None
 
 
+@pytest.mark.parametrize(
+    ("parent", "daily"),
+    [
+        # The device's own meter resets every day.
+        (MAIN, "sensor.main_energy"),
+        # Home without a home meter: the solar's daily yield.
+        ("home", "sensor.solar_energy"),
+        # An export or a battery charge counted with a minus sign.
+        ("home", "sensor.grid_export"),
+        ("home", "sensor.battery_in"),
+    ],
+)
+async def test_create_rest_refused_for_any_daily_input(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    monkeypatch: pytest.MonkeyPatch,
+    parent: str,
+    daily: str,
+) -> None:
+    """Not only a child: any input that resets every day makes a rest refused."""
+
+    async def fake(hass: HomeAssistant, stats: Any) -> set[str]:
+        return {daily} & set(stats)
+
+    monkeypatch.setattr(untracked_meter, "async_daily_resetting", fake)
+    runtime = loaded_entry.runtime_data
+    prefs = await energy_access.async_get_prefs(hass)
+    with pytest.raises(ServiceValidationError) as err:
+        await untracked_meter.async_create_rest(
+            hass, runtime.helpers, prefs, parent, "Rest", "Rest power"
+        )
+    assert err.value.translation_key == "rest_daily"
+    assert runtime.helpers.entries() == []
+
+
+async def test_sync_counts_nothing_for_a_daily_parent(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The parent's meter resetting every day parks the rest as a child's would."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+
+    async def fake(hass: HomeAssistant, stats: Any) -> set[str]:
+        return {MAIN} & set(stats)
+
+    monkeypatch.setattr(untracked_meter, "async_daily_resetting", fake)
+    _meter(hass, "sensor.garage_energy", state="3.0")
+    _garage_below_main(prefs)
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST) is None
+    record = _energy_record(runtime, REST)
+    assert record["reason"] == "daily"
+    assert record["inputs"] == []
+    assert untracked_meter.rest_status(runtime, prefs)[REST]["problem"] == "daily"
+
+
 async def test_sync_recreates_removed_rest(
     hass: HomeAssistant,
     loaded_entry: MockConfigEntry,

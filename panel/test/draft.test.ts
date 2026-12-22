@@ -1344,6 +1344,21 @@ describe("rest devices", () => {
     expect(restInputs(withHome, HOME_REST, ["r"], { daily: ["t"] }).energyReason).toBe("daily");
   });
 
+  it("inputs daily on any input", () => {
+    // A parent, a home meter or a source resetting every day is as bad as a child.
+    const data = restPrefs([device("p"), device("a", "p"), device("r", "p")]);
+    const got = restInputs(data, "p", ["r"], { daily: ["p"] });
+    expect([got.energy, got.energyReason]).toEqual([null, "daily"]);
+    const calc = restPrefs([device("t"), device("r")], SOURCES_FOR_HOME);
+    for (const stat of ["sensor.imp", "sensor.exp", "sensor.pv", "sensor.out", "sensor.in"]) {
+      expect(restInputs(calc, HOME_REST, ["r"], { daily: [stat] }).energyReason).toBe("daily");
+    }
+    const meter = restPrefs([device("t"), device("r")], [HOME_METER, ...SOURCES_FOR_HOME]);
+    expect(restInputs(meter, HOME_REST, ["r"], { daily: ["sensor.main_meter"] }).energyReason).toBe("daily");
+    // With a home meter the sources are no input, so they do not matter.
+    expect(restInputs(meter, HOME_REST, ["r"], { daily: ["sensor.pv"] }).energyReason).toBeNull();
+  });
+
   it("stale rests", () => {
     const devices = [
       device("p"),

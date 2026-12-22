@@ -1321,7 +1321,8 @@ def rest_inputs(
     device; power is the same over the power sensors. Home's meter is the home
     meter or the calculated sources. `external` are statistics that are no
     recorder-backed energy sensors and `daily` those that reset every day; a
-    formula over them would be wrong, so there is none.
+    formula over any of them (the parent, a source or a child) would be wrong,
+    so there is none.
     """
     devices: Sequence[Device] = prefs.get(KEY_DEVICES) or []
     sources: Sequence[Mapping[str, Any]] = prefs.get(KEY_SOURCES) or []
@@ -1346,7 +1347,7 @@ def rest_inputs(
 
     if any(stat in external for stat, _ in energy):
         reason = "external"
-    elif any(child[STAT] in daily for child in children):
+    elif any(stat in daily for stat, _ in energy):
         reason = "daily"
     if reason is not None:
         return RestInputs(None, None, reason, reason)

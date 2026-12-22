@@ -121,8 +121,9 @@ async def async_rest_inputs(
 ) -> RestInputs:
     """Return the formula terms of the rest device of `parent`, as saved.
 
-    External statistics among the inputs and children that reset every day
-    are looked up first, so the answer is the one a formula can rely on.
+    External statistics and inputs that reset every day (the parent, a
+    source or a child: each night's drop would be booked) are looked up
+    first, so the answer is the one a formula can rely on.
     """
     rests = helpers.rests()
     first = rest_inputs(prefs, parent, rests)
@@ -134,9 +135,7 @@ async def async_rest_inputs(
     if not all(valid_entity_id(stat) for stat, _ in first.energy):
         return RestInputs(None, None, "external", "external")
     external = await async_external_statistics(hass, [stat for stat, _ in first.energy])
-    daily = await async_daily_resetting(
-        hass, [stat for stat, sign in first.energy if sign < 0]
-    )
+    daily = await async_daily_resetting(hass, [stat for stat, _ in first.energy])
     final = rest_inputs(prefs, parent, rests, external=set(external), daily=daily)
     if final.power is not None and not all(valid_entity_id(r) for r, _ in final.power):
         return RestInputs(final.energy, None, None, "no_power")

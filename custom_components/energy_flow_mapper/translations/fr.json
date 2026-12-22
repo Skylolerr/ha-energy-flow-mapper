@@ -170,7 +170,7 @@
       "message": "Une entrée est une statistique externe qu’une entrée d’aide ne peut pas lire. La consommation non suivie ne peut pas être calculée."
     },
     "rest_daily": {
-      "message": "Un appareil en dessous remet son compteur à zéro chaque jour, la consommation non suivie ne peut donc pas être calculée de façon fiable."
+      "message": "Un compteur concerné (l’appareil, un appareil en dessous ou une source) se remet à zéro chaque jour, la consommation non suivie ne peut donc pas être calculée de façon fiable."
     },
     "rest_exists": {
       "message": "Cet appareil a déjà un appareil de reste."

@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import { applyDraft, replaceChanges } from "../src/draft";
-import { restAuto, restBlocked, restCheck, restChildren, restOrigin, restPowerLost, restStats } from "../src/rest";
+import {
+  restAuto,
+  restBlocked,
+  restCheck,
+  restChildren,
+  restInputStats,
+  restOrigin,
+  restPowerLost,
+  restStats,
+} from "../src/rest";
 import type { Change, Device, StatInfo } from "../src/types";
 
 const devices: Device[] = [
@@ -52,6 +61,27 @@ describe("restCheck and restBlocked", () => {
     expect(restBlocked(prefs, "sensor.kitchen", [], daily, [])).toBeNull();
     expect(restBlocked(prefs, "sensor.kitchen", [], none, ["sensor.oven"])).toBe("daily");
     expect(restBlocked(prefs, "sensor.oven", [], none)).toBe("no_children");
+  });
+
+  it("knows a daily reset of any input, not only of a child", () => {
+    // The parent's own meter resets every day.
+    const parent = (stat: string) => (stat === "sensor.kitchen" ? ({ daily_reset: true } as StatInfo) : undefined);
+    expect(restBlocked(prefs, "sensor.kitchen", [], parent)).toBe("daily");
+    // Home without a home meter: a solar's daily yield.
+    const home = {
+      energy_sources: [
+        { type: "grid", stat_energy_from: "sensor.import" },
+        { type: "solar", stat_energy_from: "sensor.pv" },
+      ],
+      device_consumption: devices,
+    };
+    const pv = (stat: string) => (stat === "sensor.pv" ? ({ daily_reset: true } as StatInfo) : undefined);
+    expect(restBlocked(home, "home", [], pv)).toBe("daily");
+    // The dialog checks every input: the meters with a plus sign too.
+    expect(restInputStats(home, "home", [])).toEqual(["sensor.import", "sensor.pv", "sensor.kitchen"]);
+    expect(restInputStats(prefs, "sensor.kitchen", rests)).toEqual(["sensor.kitchen", "sensor.oven"]);
+    expect(restBlocked(prefs, "sensor.kitchen", [], none, ["sensor.kitchen"])).toBe("daily");
+    expect(restInputStats(prefs, "sensor.oven", [])).toEqual([]);
   });
 
   it("treats a statistic that is no entity as external and a power sensor that is none as no power", () => {

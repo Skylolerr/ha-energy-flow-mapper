@@ -7508,10 +7508,10 @@ describe("rest devices", () => {
     await settle(el);
     dialogButton(el, "Track as a device").click();
     await settle(el);
-    // The children are checked for daily resets, as for a sum.
+    // Every meter it counts is checked for daily resets, as for a sum: the parent too.
     expect(lastCall(mock, "energy_flow_mapper/daily_check")).toMatchObject({
-      stats: ["sensor.sonos"],
-      power: { "sensor.sonos": "sensor.sonos_power" },
+      stats: ["sensor.server", "sensor.sonos"],
+      power: { "sensor.server": "sensor.server_power", "sensor.sonos": "sensor.sonos_power" },
     });
     expect(dialogText(el)).toContain("Sonos amp");
     expect(dialogText(el)).toContain("Server & co untracked power");
@@ -7596,6 +7596,18 @@ describe("rest devices", () => {
     await settle(el);
     expect(dialogButton(el, "Create as a device").disabled).toBe(true);
     expect(dialogText(el)).toContain("resets its counter every day");
+
+    // The parent's own meter resetting every day is refused as well.
+    const parentDaily = mockHass();
+    const parentSnap = snapshot();
+    parentSnap.stats["sensor.server"] = info("sensor.server", "Server & co", { daily_reset: true });
+    parentDaily.responses["energy_flow_mapper/get"] = parentSnap;
+    localStorage.clear();
+    const elParent = await mount(parentDaily);
+    elParent._dialog = { kind: "actions", stat: "sensor.server" };
+    await settle(elParent);
+    expect(dialogButton(elParent, "Track as a device").disabled).toBe(true);
+    expect(dialogText(elParent)).toContain("resets its counter every day");
 
     // Found by the check in the dialog: Create is disabled with the reason.
     const checked = mockHass();

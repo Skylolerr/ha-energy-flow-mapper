@@ -170,7 +170,7 @@
       "message": "Un ingresso è una statistica esterna che un aiutante non può leggere. Il consumo non tracciato non può essere calcolato."
     },
     "rest_daily": {
-      "message": "Un dispositivo sottostante azzera il contatore ogni giorno, quindi il consumo non tracciato non può essere calcolato in modo affidabile."
+      "message": "Un contatore coinvolto (il dispositivo, un dispositivo sottostante o una fonte) si azzera ogni giorno, quindi il consumo non tracciato non può essere calcolato in modo affidabile."
     },
     "rest_exists": {
       "message": "Questo dispositivo ha già un dispositivo resto."

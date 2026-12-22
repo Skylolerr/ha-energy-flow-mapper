@@ -1168,7 +1168,8 @@ function restChildren(devices: Device[], parent: string, rests: readonly string[
  * no rest device; power is the same over the power sensors. Home's meter is the
  * home meter or the calculated sources. `external` are statistics that are no
  * recorder-backed energy sensors and `daily` those that reset every day; a
- * formula over them would be wrong, so there is none.
+ * formula over any of them (the parent, a source or a child) would be wrong,
+ * so there is none.
  */
 export function restInputs(
   prefs: RestPrefs,
@@ -1209,7 +1210,7 @@ export function restInputs(
   if (energy.some(([stat]) => external.includes(stat))) {
     return failed("external");
   }
-  if (children.some((c) => daily.includes(c.stat_consumption))) {
+  if (energy.some(([stat]) => daily.includes(stat))) {
     return failed("daily");
   }
 
