@@ -560,6 +560,48 @@ describe("card", () => {
     expect(el.shadowRoot!.querySelector('.block.untracked[data-parent="home"]')!.textContent).toContain("30 W · without TV");
   });
 
+  it("card hides the untracked block of a parent with a rest device", async () => {
+    const rest = {
+      stat: "sensor.server_untracked",
+      name: "Server untracked",
+      parent: "sensor.server",
+      stat_rate: null,
+      area: null,
+      stat_type: "template" as const,
+    };
+    const homeRest = { ...rest, stat: "sensor.home_untracked", name: "Home untracked", parent: null };
+    const meter = { type: "home", role: "home" as const, stat: "sensor.main", name: "Main", stat_rate: "sensor.main_power" };
+    const withRests = (restOf?: Record<string, string>) =>
+      data({
+        devices: [...data().devices, rest, homeRest],
+        sources: [...data().sources, meter],
+        ...(restOf ? { rest_of: restOf } : {}),
+      });
+    const mock = mockHass(() => withRests());
+    mock.hass.states["sensor.main_power"] = { entity_id: "sensor.main_power", state: "80", attributes: { unit_of_measurement: "W" } };
+    const untracked = (el: HTMLElement, parent: string) =>
+      el.shadowRoot!.querySelector(`.block.untracked[data-parent="${parent}"]`);
+    // Without a counting rest device the untracked blocks stay.
+    const plain = await view({ period: "now" }, mock);
+    expect(untracked(plain, "sensor.server")).not.toBeNull();
+    expect(untracked(plain, "home")).not.toBeNull();
+    // A rest device that counts takes its parent's place: the block would show about 0.
+    mock.answer = () => withRests({ "sensor.server_untracked": "sensor.server", "sensor.home_untracked": "home" });
+    const el = await view({ period: "now" }, mock);
+    expect(untracked(el, "sensor.server")).toBeNull();
+    expect(untracked(el, "home")).toBeNull();
+    expect(block(el, "sensor.server_untracked")).not.toBeNull();
+    // Without the helper marks there is no mark; with them the rest mark, not the template mark.
+    expect(block(el, "sensor.server_untracked")!.querySelector(".type-mark")).toBeNull();
+    const marked = await view({ period: "now", show_types: true }, mock);
+    const mark = block(marked, "sensor.server_untracked")!.querySelector(".type-mark.rest-mark")!;
+    expect(mark.getAttribute("title")).toBe("Untracked consumption of Server & co, kept up to date by Energy Flow Mapper");
+    expect(block(marked, "sensor.home_untracked")!.querySelector(".rest-mark")!.getAttribute("title")).toContain(
+      "Untracked consumption of Home",
+    );
+    expect(block(marked, "sensor.server_untracked")!.querySelectorAll(".type-mark")).toHaveLength(1);
+  });
+
   it("loads again when it comes back, and stops watching its size when it leaves", async () => {
     const disconnect = vi.fn();
     const original = globalThis.ResizeObserver;

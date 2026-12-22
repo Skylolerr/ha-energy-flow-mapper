@@ -32,7 +32,9 @@ import {
   solarPlaces,
   SOLAR_AT_HOME,
   type SourceRow,
+  restInputs,
   restParent,
+  staleRests,
 } from "./draft";
 import { anonymize, diagramSize, diagramSvg, type ExportBlock, type ExportEdge, svgToPng } from "./export";
 import {
@@ -195,6 +197,18 @@ export const TABS: Tab[] = ["electricity", "water", "gas"];
  */
 type Dragged = { kind: "device" | "candidate" | "group" | "solar"; stat: string; free?: boolean };
 
+/**
+ * What a save adds by itself for the rest devices, from the draft: the
+ * removal of each rest device that lost its purpose (`removed`) and of the
+ * power of each that can no longer have one (`power`). Not undo steps: the
+ * save confirmation names them and sends them with the draft.
+ */
+interface RestAuto {
+  changes: Change[];
+  removed: string[];
+  power: string[];
+}
+
 type Dialog =
   | { kind: "actions"; stat: string }
   | { kind: "move"; stat: string }
@@ -205,7 +219,8 @@ type Dialog =
   | { kind: "solar_place"; solar: string; stat: string }
   /** Pick the circuit a solar feeds into, without dragging. */
   | { kind: "solar_pick"; solar: string }
-  | { kind: "confirm"; result: ValidateResult | null }
+  /** The save confirmation; `auto` are the changes the save adds for rest devices. */
+  | { kind: "confirm"; result: ValidateResult | null; auto?: RestAuto }
   | { kind: "backups"; entries: BackupEntry[] }
   | { kind: "restore"; backup: BackupEntry; undo: boolean }
   | { kind: "import"; file: string; document: unknown; result: ImportCheckResult | null }
@@ -461,6 +476,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     _search: { state: true },
     _dialog: { state: true },
     _busy: { state: true },
+    _restFailed: { state: true },
     _toast: { state: true },
     _renameValue: { state: true },
     _zoom: { state: true },
@@ -515,6 +531,8 @@ export class EnergyFlowMapperPanel extends LitElement {
   declare _search: string;
   declare _dialog: Dialog | null;
   declare _busy: boolean;
+  /** The rest devices whose helpers the last write could not update (hints with Retry). */
+  declare _restFailed: string[];
   declare _toast: string | null;
   declare _renameValue: string;
   declare _zoom: Zoom;
@@ -595,6 +613,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     this._freeCollapsed = stored(FREE_COLLAPSED_KEY) === "on";
     this._ignored = [];
     this._dismissed = [];
+    this._restFailed = [];
     this._places = {};
     this._energy = null;
     this._tab = "electricity";
@@ -1317,7 +1336,7 @@ export class EnergyFlowMapperPanel extends LitElement {
    * role is left out.
    */
   _hintsFor(stat: string, role?: string): Hint[] {
-    const own = role === undefined ? this._solarElsewhereHints(stat) : [];
+    const own = role === undefined ? [...this._solarElsewhereHints(stat), ...this._restHints(stat)] : [];
     return [...(this._snapshot?.hints ?? []), ...own].filter((hint) => {
       const named = hintRole(hint);
       return (
@@ -1533,17 +1552,41 @@ export class EnergyFlowMapperPanel extends LitElement {
     void this._loadEnergy();
   }
 
+  /**
+   * Open the save confirmation. The changes the save adds for rest devices
+   * are worked out now and checked with the draft; they stay out of the
+   * draft, so cancelling changes nothing.
+   */
   async _openConfirm(): Promise<void> {
-    const opened: Dialog = { kind: "confirm", result: null };
+    const auto = this._restAuto();
+    const opened: Dialog = { kind: "confirm", result: null, auto };
     this._dialog = opened;
-    const result = await this._validate();
+    const result = auto.changes.length ? await this._check([...this._changes, ...auto.changes]) : await this._validate();
     // Cancelled while checking (or another dialog opened): the late result is ignored.
     if (this._dialog === opened) {
-      this._dialog = result ? { kind: "confirm", result } : null;
+      this._dialog = result ? { ...opened, result } : null;
     }
   }
 
-  async _save(): Promise<void> {
+  /** Ask the backend to check changes other than the draft's (the footer keeps its result). */
+  private async _check(changes: Change[]): Promise<ValidateResult | null> {
+    if (!this.hass || !this._snapshot) {
+      return null;
+    }
+    try {
+      return await this.hass.callWS<ValidateResult>({
+        type: `${DOMAIN}/validate`,
+        base_hash: this._snapshot.hash,
+        changes,
+      });
+    } catch (err) {
+      await this._handleError(err);
+      return null;
+    }
+  }
+
+  /** Save the draft, with the changes the confirmation added for rest devices (`auto`). */
+  async _save(auto: Change[] = []): Promise<void> {
     if (!this.hass || !this._snapshot) {
       return;
     }
@@ -1552,11 +1595,11 @@ export class EnergyFlowMapperPanel extends LitElement {
       const result = await this.hass.callWS<SaveResult>({
         type: `${DOMAIN}/save`,
         base_hash: this._snapshot.hash,
-        changes: this._changes,
+        changes: [...this._changes, ...auto],
       });
       this._dialog = null;
       this._discard();
-      this._showToast(this._t(result.backup_id ? "saved" : "nothing_to_save"));
+      this._restSynced(result, this._t(result.backup_id ? "saved" : "nothing_to_save"));
       await this._load();
     } catch (err) {
       this._dialog = null;
@@ -1590,14 +1633,14 @@ export class EnergyFlowMapperPanel extends LitElement {
     }
     this._busy = true;
     try {
-      await this.hass.callWS<SaveResult>({
+      const result = await this.hass.callWS<SaveResult>({
         type: `${DOMAIN}/restore`,
         backup_id: backup.id,
         base_hash: this._snapshot.hash,
       });
       this._dialog = null;
       this._discard();
-      this._showToast(this._t("restored"));
+      this._restSynced(result, this._t("restored"));
       await this._load();
     } catch (err) {
       this._dialog = null;
@@ -1683,7 +1726,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       });
       this._dialog = null;
       this._discard();
-      this._showToast(this._t(result.backup_id ? "imported" : "nothing_to_save"));
+      this._restSynced(result, this._t(result.backup_id ? "imported" : "nothing_to_save"));
       await this._load();
     } catch (err) {
       this._dialog = null;
@@ -2480,6 +2523,169 @@ export class EnergyFlowMapperPanel extends LitElement {
     } finally {
       this._busy = false;
     }
+  }
+
+  /**
+   * The parent a rest device had before this draft: in the saved settings,
+   * else where the draft added it; null for Home. Removing a parent in the
+   * draft hands its children on to its own parent, the rest device too, but
+   * the rest device was that parent's rest.
+   */
+  private _restOrigin(stat: string): string | null {
+    const saved = (this._snapshot?.prefs.device_consumption ?? []).find((d) => d.stat_consumption === stat);
+    if (saved !== undefined) {
+      return saved.included_in_stat ?? null;
+    }
+    const added = [...this._changes]
+      .reverse()
+      .find(
+        (c): c is Extract<Change, { type: "add" }> =>
+          c.type === "add" && c.stat === stat && (c.kind ?? "electricity") === "electricity",
+      );
+    return added?.parent ?? null;
+  }
+
+  /**
+   * The changes a save adds for the rest devices of the draft: each rest
+   * device that lost its purpose goes (`staleRests`, or its parent left the
+   * draft), and each that can no longer calculate its power loses it.
+   */
+  _restAuto(): RestAuto {
+    const prefs = this._restPrefs();
+    const rests = [...this._rests()];
+    const devices = prefs.device_consumption ?? [];
+    const present = new Set(devices.map((d) => d.stat_consumption));
+    const stale = new Set(staleRests(prefs, rests));
+    const removed: string[] = [];
+    const power: string[] = [];
+    for (const device of devices) {
+      const stat = device.stat_consumption;
+      if (!rests.includes(stat) || removed.includes(stat) || power.includes(stat)) {
+        continue;
+      }
+      const origin = this._restOrigin(stat);
+      if (stale.has(stat) || (origin !== null && !present.has(origin))) {
+        removed.push(stat);
+      } else if (device.stat_rate && restInputs(prefs, restParent(device), rests).power === null) {
+        power.push(stat);
+      }
+    }
+    const changes: Change[] = [
+      ...removed.map((stat): Change => ({ type: "remove", stat, ...kindField("electricity") })),
+      ...power.map((stat): Change => ({ type: "set_rate", stat, stat_rate: null, ...kindField("electricity") })),
+    ];
+    return { changes, removed, power };
+  }
+
+  /** The lines of the save confirmation for what the save adds for rest devices. */
+  private _renderRestAuto(auto: RestAuto | undefined): TemplateResult | typeof nothing {
+    if (!auto?.changes.length) {
+      return nothing;
+    }
+    const devices = this.draftOf("electricity");
+    const name = (stat: string) => this._name(stat, devices);
+    const parent = (stat: string) => {
+      const device = devices.find((d) => d.stat_consumption === stat);
+      return this._restParentName(device ? restParent(device) : HOME_ID);
+    };
+    return html`<ul class="rest-auto">
+      ${auto.removed.map((stat) => html`<li>${this._t("rest_auto_removed", { name: name(stat) })}</li>`)}
+      ${auto.power.map(
+        (stat) => html`<li>${this._t("rest_auto_power_removed", { name: name(stat), parent: parent(stat) })}</li>`,
+      )}
+    </ul>`;
+  }
+
+  /**
+   * After a write: the rest devices whose helpers could not be updated (a
+   * missing list means none) get a hint with Retry, and the toast of the
+   * write (`done`) says so too.
+   */
+  private _restSynced(result: { rest_failed?: string[] }, done: string | null): void {
+    this._restFailed = Array.isArray(result.rest_failed) ? result.rest_failed : [];
+    const failed = this._restFailed;
+    const failure =
+      failed.length === 1
+        ? this._t("rest_sync_failed", { name: this._name(failed[0]) })
+        : failed.length > 1
+          ? this._t("rest_sync_failed_many", { count: String(failed.length) })
+          : null;
+    const text = [done, failure].filter(Boolean).join(" ");
+    if (text) {
+      this._showToast(text);
+    }
+  }
+
+  /** Bring the rest helpers in line with the saved settings again. */
+  async _retryRestSync(): Promise<void> {
+    if (!this.hass) {
+      return;
+    }
+    this._busy = true;
+    try {
+      const result = await this.hass.callWS<{ rest_failed: string[] }>({ type: `${DOMAIN}/retry_rest_sync` });
+      this._restSynced(result, null);
+      if (this._restFailed.length === 0) {
+        this._showToast(this._t("rest_sync_done"));
+      }
+      await this._load();
+    } catch (err) {
+      await this._handleError(err);
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  /** Delete the helpers of a rest device that was removed outside the panel. */
+  async _deleteRestHelpers(stat: string): Promise<void> {
+    if (!this.hass) {
+      return;
+    }
+    const name = this._name(stat);
+    this._busy = true;
+    try {
+      await this.hass.callWS({ type: `${DOMAIN}/delete_rest_helpers`, stat });
+      if (this._dialog?.kind === "untracked") {
+        this._dialog = null;
+      }
+      this._restFailed = this._restFailed.filter((s) => s !== stat);
+      this._showToast(this._t("rest_helpers_deleted", { name }));
+      await this._load();
+    } catch (err) {
+      await this._handleError(err);
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  /**
+   * The panel's hints of rest devices at a block: a rest device's problem
+   * (saved settings), at Home each rest device removed outside the panel
+   * that the draft does not add again (R7), and a failed update at its rest
+   * device, or at Home when the draft has no such device.
+   */
+  private _restHints(stat: string): Hint[] {
+    if (this._tab !== "electricity") {
+      return [];
+    }
+    const status = this._snapshot?.rest;
+    const present = new Set(this.draftOf("electricity").map((d) => d.stat_consumption));
+    const hint = (code: string, data: Record<string, unknown>): Hint => ({ code, stat, kind: "electricity", data });
+    const hints: Hint[] = [];
+    const entry = stat !== "removed_outside" ? status?.[stat] : undefined;
+    if (entry !== undefined && !Array.isArray(entry) && entry.problem && present.has(stat)) {
+      hints.push(hint("rest_problem", { problem: entry.problem, parent: entry.parent }));
+    }
+    if (stat === HOME_ID) {
+      const removed = Array.isArray(status?.removed_outside) ? status.removed_outside : [];
+      hints.push(...removed.filter((rest) => !present.has(rest)).map((rest) => hint("rest_removed_outside", { rest })));
+    }
+    for (const rest of this._restFailed) {
+      if ((present.has(rest) ? rest : HOME_ID) === stat) {
+        hints.push(hint("rest_sync_failed", { rest }));
+      }
+    }
+    return hints;
   }
 
   /**
@@ -3722,6 +3928,7 @@ export class EnergyFlowMapperPanel extends LitElement {
                 >!</span
               >`
             : nothing}
+          ${this._renderHintMark(this._hintsFor(HOME_ID))}
         </div>`;
       }
       case "source":
@@ -4543,6 +4750,18 @@ export class EnergyFlowMapperPanel extends LitElement {
       case "solar_elsewhere":
         return html`<button class="primary" @click=${() => (this._dialog = { kind: "replace", stat: hint.stat })}>
           ${this._t("replace_with")}
+        </button>`;
+      case "rest_removed_outside":
+        return html`<button
+          class="primary"
+          ?disabled=${this._busy}
+          @click=${() => void this._deleteRestHelpers(String(hint.data.rest))}
+        >
+          ${this._t("rest_delete_helpers")}
+        </button>`;
+      case "rest_sync_failed":
+        return html`<button class="primary" ?disabled=${this._busy} @click=${() => void this._retryRestSync()}>
+          ${this._t("rest_retry")}
         </button>`;
       case "daily_in_sum":
         return html`<button class="primary" @click=${() => this._openEntitySettings(hint.stat)}>
@@ -5624,13 +5843,13 @@ export class EnergyFlowMapperPanel extends LitElement {
             </div>`;
         }
         return html`<h2>${this._t("confirm_title")}</h2>
-          ${this._renderCheck(result)}
+          ${this._renderRestAuto(dialog.auto)} ${this._renderCheck(result)}
           <div class="dialog-actions">
             ${this._closeButton()}
             <button
               class="primary"
               ?disabled=${!result.valid || this._busy}
-              @click=${() => this._save()}
+              @click=${() => this._save(dialog.auto?.changes)}
             >
               ${this._busy ? this._t("saving") : this._t("save")}
             </button>
@@ -5926,6 +6145,7 @@ export class EnergyFlowMapperPanel extends LitElement {
         return this._renderSum(dialog);
       case "untracked":
         return html`<h2>${this._t("rest_menu_title", { parent: this._restParentName(dialog.parent) })}</h2>
+          ${dialog.parent === HOME_ID ? this._renderHints(HOME_ID) : nothing}
           <div class="dialog-actions column-actions">
             ${this._restEntry(dialog.parent, "rest_create_here")} ${this._closeButton()}
           </div>`;

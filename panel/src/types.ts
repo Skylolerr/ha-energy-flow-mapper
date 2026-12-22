@@ -180,7 +180,11 @@ export type HintCode =
   | "gross_off"
   | "gross_unknown"
   | "solar_term_short"
-  | "solar_term_high";
+  | "solar_term_high"
+  // The panel's own hints of rest devices.
+  | "rest_problem"
+  | "rest_removed_outside"
+  | "rest_sync_failed";
 
 /**
  * A hint at a block. `data` by code: `returned_energy` {entity_id, disabled};
@@ -190,7 +194,9 @@ export type HintCode =
  * {direction, hour, method, change_kwh, power_kwh?, input?, cause?};
  * `gross_unknown` {hour, minutes, input?}; at the solar source,
  * `solar_term_short` / `solar_term_high` {role, entity_id, day, term_kwh,
- * source_kwh}.
+ * source_kwh}. The panel's own: `rest_problem` {problem, parent} at a rest
+ * device; `rest_removed_outside` {rest} at Home; `rest_sync_failed` {rest} at
+ * the rest device, or at Home when it is not in the draft.
  */
 export interface Hint {
   code: HintCode | string;
@@ -451,6 +457,11 @@ export interface ValidateResult {
 export interface SaveResult {
   hash: string;
   backup_id: string | null;
+  /**
+   * After a real write: the rest devices whose helpers could not be brought in
+   * line with the settings. Missing when nothing was written (read it as []).
+   */
+  rest_failed?: string[];
 }
 
 /** File written by `energy_flow_mapper/export`; only `data` is imported. */

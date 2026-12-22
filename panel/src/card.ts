@@ -45,7 +45,7 @@ import {
   missingHint,
   renderEdge,
 } from "./diagram-text";
-import { typeIcon } from "./icons";
+import { restIcon, typeIcon } from "./icons";
 import {
   errorText,
   haIssueText,
@@ -556,6 +556,8 @@ export class EnergyFlowMapperCardView extends LitElement {
       config.orientation,
       home?.value != null,
       solarAt,
+      // A parent whose rest device counts its untracked consumption shows no untracked block.
+      new Set(Object.values(this._data?.rest_of ?? {}).map((parent) => (parent === "home" ? HOME_ID : parent))),
     );
     // Below a device the diagram starts at that device: no sources, no Home.
     const shown = result.blocks.filter((b) => !(config.root && b.kind === "home"));
@@ -779,10 +781,23 @@ export class EnergyFlowMapperCardView extends LitElement {
         ${sub ? html`<span class="sub">${sub}</span>` : nothing}
       </div>
       ${titles.length ? html`<span class="badge" title=${titles.join("\n")}>!</span>` : nothing}
-      ${this.config?.show_types && device?.stat_type
-        ? html`<span class="type-mark" title=${this._typeText(device.stat_type)}>${typeIcon(device.stat_type)}</span>`
-        : nothing}
+      ${this._renderTypeMark(stat, device)}
     </div>`;
+  }
+
+  /** With the helper marks on: a rest device's mark, else the mark of its kind of helper. */
+  private _renderTypeMark(stat: string, device: CardDevice | undefined): TemplateResult | typeof nothing {
+    if (!this.config?.show_types) {
+      return nothing;
+    }
+    const parent = this._data?.rest_of?.[stat];
+    if (parent !== undefined) {
+      const name = parent === "home" ? this._t("home") : this._deviceName(parent);
+      return html`<span class="type-mark rest-mark" title=${this._t("rest_mark", { parent: name })}>${restIcon()}</span>`;
+    }
+    return device?.stat_type
+      ? html`<span class="type-mark" title=${this._typeText(device.stat_type)}>${typeIcon(device.stat_type)}</span>`
+      : nothing;
   }
 
   /** «Helper: integral», «External statistic». */
@@ -964,6 +979,9 @@ export class EnergyFlowMapperCardView extends LitElement {
       left: 6px;
       line-height: 0;
       color: var(--efm-secondary-text-color, var(--secondary-text-color));
+    }
+    .block .rest-mark {
+      color: var(--primary-color);
     }
     .block .type-icon {
       width: 14px;

@@ -63,12 +63,28 @@ export function hintEvent(hint: Hint): { hour?: string; day?: string } {
 }
 
 /**
+ * The panel's own hints: they go when their cause is gone (the solar is
+ * counted once again, a rest device is fixed, removed or updated).
+ */
+const PANEL_HINTS = new Set(["solar_elsewhere", "rest_problem", "rest_removed_outside", "rest_sync_failed"]);
+
+/** The text of each problem of a rest device, as `rest_status` names it. */
+const REST_PROBLEM_KEYS: Record<string, StringKey> = {
+  not_counting: "rest_problem_not_counting",
+  pending: "rest_problem_pending",
+  no_parent: "rest_problem_no_parent",
+  no_children: "rest_problem_no_children",
+  no_home: "rest_problem_no_home",
+  external: "rest_problem_external",
+  daily: "rest_problem_daily",
+};
+
+/**
  * Whether a hint can be dismissed: a safety-net hint only with its event,
  * which the backend needs to keep the dismissal.
  */
 export function canDismiss(hint: Hint): boolean {
-  // The panel's own hint goes when the solar is counted once again.
-  if (hint.code === "solar_elsewhere") {
+  if (PANEL_HINTS.has(hint.code)) {
     return false;
   }
   return EVENT_KEYS[hint.code] === undefined || Object.keys(hintEvent(hint)).length > 0;
@@ -132,6 +148,17 @@ export function hintText(hint: Hint, names: HintNames): string {
           : t("hint_gross_unknown_input", { input: names.sensorName(input) }),
       ].join(" ");
     }
+    case "rest_problem": {
+      const parent = String(data.parent ?? "");
+      return t(REST_PROBLEM_KEYS[String(data.problem)] ?? "rest_problem_unknown", {
+        name: names.name(hint.stat),
+        parent: parent === "home" ? t("home") : names.name(parent),
+      });
+    }
+    case "rest_removed_outside":
+      return t("rest_removed_outside", { name: names.name(String(data.rest)) });
+    case "rest_sync_failed":
+      return t("rest_sync_failed", { name: names.name(String(data.rest)) });
     case "solar_elsewhere":
       return t("hint_solar_elsewhere", {
         solar: names.solarName(String(data.solar)),

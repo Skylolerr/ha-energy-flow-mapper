@@ -7819,4 +7819,198 @@ describe("rest devices", () => {
     await settle(el);
     expect(dialogText(el)).not.toContain("Track as a device");
   });
+
+  it("stale rest is removed in the draft and named on save", async () => {
+    const mock = savedRest();
+    const el = await mount(mock);
+    // The parent keeps no other child: the rest device has nothing left to count.
+    el._change({ type: "remove", stat: "sensor.sonos" });
+    await settle(el);
+    await el._openConfirm();
+    await settle(el);
+    const removed: Change[] = [
+      { type: "remove", stat: "sensor.sonos" },
+      { type: "remove", stat: REST },
+    ];
+    // Checked together with the draft and named in the confirmation.
+    expect(lastCall(mock, "energy_flow_mapper/validate")!.changes).toEqual(removed);
+    expect(dialogText(el)).toContain("“Server untracked” is no longer needed: it is removed and its helpers are deleted.");
+    // Not a step of the draft: cancelled, nothing changed.
+    dialogButton(el, "Cancel").click();
+    await settle(el);
+    expect(el._changes).toEqual([{ type: "remove", stat: "sensor.sonos" }]);
+    expect(node(el, REST)).not.toBeNull();
+    // Saved with the user's change.
+    await el._openConfirm();
+    await settle(el);
+    dialogButton(el, "Save").click();
+    await settle(el);
+    expect(lastCall(mock, "energy_flow_mapper/save")!.changes).toEqual(removed);
+
+    // The parent removed: in the draft the rest device moves up with the other
+    // children, but it was the parent's rest, so it goes as well.
+    localStorage.clear();
+    const parentGone = savedRest();
+    const el2 = await mount(parentGone);
+    el2._change({ type: "remove", stat: "sensor.server" });
+    await settle(el2);
+    await el2._openConfirm();
+    await settle(el2);
+    expect(lastCall(parentGone, "energy_flow_mapper/validate")!.changes).toEqual([
+      { type: "remove", stat: "sensor.server" },
+      { type: "remove", stat: REST },
+    ]);
+
+    // A rest device that still has something to count stays.
+    localStorage.clear();
+    const kept = savedRest();
+    const el3 = await mount(kept);
+    el3._change({ type: "rename", stat: "sensor.tv", name: "Telly" });
+    await settle(el3);
+    await el3._openConfirm();
+    await settle(el3);
+    expect(lastCall(kept, "energy_flow_mapper/validate")!.changes).toEqual([
+      { type: "rename", stat: "sensor.tv", name: "Telly" },
+    ]);
+    expect(dialogText(el3)).not.toContain("no longer needed");
+  });
+
+  it("power removed when a child without power is added", async () => {
+    const POWER = "sensor.server_untracked_power";
+    const mock = savedRest(POWER);
+    const el = await mount(mock);
+    el._change({ type: "add", stat: "sensor.attic", parent: "sensor.server" });
+    await settle(el);
+    await el._openConfirm();
+    await settle(el);
+    const changes: Change[] = [
+      { type: "add", stat: "sensor.attic", parent: "sensor.server" },
+      { type: "set_rate", stat: REST, stat_rate: null },
+    ];
+    expect(lastCall(mock, "energy_flow_mapper/validate")!.changes).toEqual(changes);
+    expect(dialogText(el)).toContain(
+      "“Server untracked” can no longer calculate its power, because Server & co or a device below it has no power sensor: its power sensor is removed and the power helper deleted.",
+    );
+    dialogButton(el, "Save").click();
+    await settle(el);
+    expect(lastCall(mock, "energy_flow_mapper/save")!.changes).toEqual(changes);
+
+    // A child with a power sensor keeps the rest device's power.
+    localStorage.clear();
+    const kept = savedRest(POWER);
+    const el2 = await mount(kept);
+    el2._change({ type: "add", stat: "sensor.printer", parent: "sensor.server", stat_rate: "sensor.printer_power" });
+    await settle(el2);
+    await el2._openConfirm();
+    await settle(el2);
+    expect(lastCall(kept, "energy_flow_mapper/validate")!.changes).toHaveLength(1);
+    expect(dialogText(el2)).not.toContain("can no longer calculate its power");
+  });
+
+  it("hint for a rest removed outside deletes its helpers", async () => {
+    const OLD = "sensor.kitchen_untracked";
+    const removedOutside = (): Snapshot => {
+      const snap = snapshot();
+      snap.stats[OLD] = info(OLD, "Kitchen untracked", { stat_type: "template", created_helper: true });
+      snap.rest = { removed_outside: [OLD] };
+      return snap;
+    };
+    const mock = mockHass();
+    mock.responses["energy_flow_mapper/get"] = removedOutside();
+    mock.responses["energy_flow_mapper/delete_rest_helpers"] = () => {
+      mock.responses["energy_flow_mapper/get"] = snapshot();
+      return null;
+    };
+    const el = await mount(mock);
+    const home = () => root(el).querySelector<HTMLElement>(".block.home")!;
+    expect(home().querySelector(".hint-mark")).not.toBeNull();
+    home().click();
+    await settle(el);
+    expect(dialogText(el)).toContain("“Kitchen untracked” is no longer in the energy settings. Delete its helpers?");
+    dialogButton(el, "Delete helpers").click();
+    await settle(el);
+    expect(lastCall(mock, "energy_flow_mapper/delete_rest_helpers")).toEqual({
+      type: "energy_flow_mapper/delete_rest_helpers",
+      stat: OLD,
+    });
+    expect(text(el)).toContain("The helpers of “Kitchen untracked” are deleted.");
+    expect(el._dialog).toBeNull();
+    expect(home().querySelector(".hint-mark")).toBeNull();
+
+    // A rest device this draft adds is recorded but not saved yet: no hint (R7).
+    localStorage.clear();
+    const drafted = mockHass();
+    drafted.responses["energy_flow_mapper/get"] = removedOutside();
+    const el2 = await mount(drafted);
+    el2._change({ type: "add", stat: OLD, parent: "sensor.server" });
+    await settle(el2);
+    expect(el2._hintsFor("home")).toEqual([]);
+    expect(node(el2, OLD).querySelector(".rest-mark")).not.toBeNull();
+
+    // Refused: the reason is shown, the hint stays.
+    localStorage.clear();
+    const refused = mockHass();
+    refused.responses["energy_flow_mapper/get"] = removedOutside();
+    refused.responses["energy_flow_mapper/delete_rest_helpers"] = { translation_key: "rest_not_removed", message: "no" };
+    const el3 = await mount(refused);
+    root(el3).querySelector<HTMLElement>(".block.home")!.click();
+    await settle(el3);
+    dialogButton(el3, "Delete helpers").click();
+    await settle(el3);
+    expect(text(el3)).toContain("This rest device is still in the energy settings");
+    expect(el3._hintsFor("home").map((h) => h.code)).toEqual(["rest_removed_outside"]);
+  });
+
+  it("shows the problems of a rest device and retries a failed update", async () => {
+    const mock = savedRest();
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    snap.rest![REST] = { parent: "sensor.server", power: null, problem: "pending" };
+    mock.responses["energy_flow_mapper/save"] = { hash: "hash-2", backup_id: "b2", rest_failed: [REST] };
+    mock.responses["energy_flow_mapper/retry_rest_sync"] = { rest_failed: [] };
+    const el = await mount(mock);
+    expect(node(el, REST).querySelector(".hint-mark")).not.toBeNull();
+    node(el, REST).click();
+    await settle(el);
+    expect(text(el)).toContain("“Server untracked” waits for a value of every meter it uses before it counts again.");
+    // Every problem has its text.
+    for (const [problem, words] of [
+      ["not_counting", "Server & co already has another device for its untracked consumption"],
+      ["no_parent", "is no longer in the energy settings"],
+      ["no_children", "Nothing is included below Server & co any more"],
+      ["no_home", "home consumption is not known"],
+      ["external", "external statistic"],
+      ["daily", "resets its counter every day"],
+    ]) {
+      snap.rest![REST] = { parent: "sensor.server", power: null, problem };
+      el._snapshot = structuredClone(snap);
+      await settle(el);
+      expect(el._hintText(el._hintsFor(REST)[0])).toContain(words);
+    }
+    // A save whose rest update failed: a toast, and a hint with Retry.
+    el._change({ type: "rename", stat: "sensor.tv", name: "Telly" });
+    await settle(el);
+    await el._openConfirm();
+    await settle(el);
+    dialogButton(el, "Save").click();
+    await settle(el);
+    expect(text(el)).toContain("“Server untracked” could not be updated");
+    const failed = el._hintsFor(REST).find((h) => h.code === "rest_sync_failed")!;
+    expect(el._hintText(failed)).toContain("“Server untracked” could not be updated");
+    node(el, REST).click();
+    await settle(el);
+    buttonWith(el, "Retry").click();
+    await settle(el);
+    expect(lastCall(mock, "energy_flow_mapper/retry_rest_sync")).toEqual({ type: "energy_flow_mapper/retry_rest_sync" });
+    expect(el._hintsFor(REST).some((h) => h.code === "rest_sync_failed")).toBe(false);
+    expect(text(el)).toContain("Rest devices updated.");
+    // A restore reports it the same way; a missing list is no failure.
+    mock.responses["energy_flow_mapper/restore"] = { hash: "hash-3", backup_id: "b3", rest_failed: [REST] };
+    await el._restore({ id: "b1", created: "2026-12-01T10:00:00+00:00", summary: {} } as BackupEntry);
+    await settle(el);
+    expect(el._hintsFor(REST).some((h) => h.code === "rest_sync_failed")).toBe(true);
+    mock.responses["energy_flow_mapper/restore"] = { hash: "hash-4", backup_id: "b4" };
+    await el._restore({ id: "b1", created: "2026-12-01T10:00:00+00:00", summary: {} } as BackupEntry);
+    await settle(el);
+    expect(el._hintsFor(REST).some((h) => h.code === "rest_sync_failed")).toBe(false);
+  });
 });
