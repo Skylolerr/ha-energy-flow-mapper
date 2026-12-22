@@ -192,6 +192,9 @@
     },
     "rest_not_removed": {
       "message": "Dieses Restgerät ist noch in den Energieeinstellungen, oder es wurde nicht von Energy Flow Mapper erstellt. Hier lassen sich nur die Helfer eines Restgeräts löschen, das aus den Energieeinstellungen entfernt wurde."
+    },
+    "rest_power_in_use": {
+      "message": "Dieser Leistungs-Helfer ist noch der Leistungssensor seines Restgeräts, oder er stammt nicht von Energy Flow Mapper. Hier lässt sich nur ein Leistungs-Helfer löschen, den sein Gerät nicht mehr nutzt."
     }
   },
   "issues": {

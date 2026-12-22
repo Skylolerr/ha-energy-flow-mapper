@@ -46,6 +46,9 @@ class EnergyFlowMapperData:
     # Rest devices waiting for their inputs to have numbers: stat -> the
     # removal of the state listener (`untracked_meter`).
     rest_waits: dict[str, CALLBACK_TYPE] = field(default_factory=dict)
+    # Removed rest devices back in the settings that cannot be made again,
+    # as another entity has their entity ID: stat -> parent (`untracked_meter`).
+    rest_taken: dict[str, str] = field(default_factory=dict)
 
 
 type EnergyFlowMapperConfigEntry = ConfigEntry[EnergyFlowMapperData]

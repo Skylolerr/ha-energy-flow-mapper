@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
 from custom_components.energy_flow_mapper.const import (
     HELPER_RECORDS_STORAGE_KEY,
     HELPERS_STORAGE_KEY,
 )
 from custom_components.energy_flow_mapper.created_helpers import CreatedHelpers
+
+from .common import MockConfigEntry, async_fire_time_changed
 
 
 def _file(key: str, data: dict[str, Any], minor: int = 1) -> dict[str, Any]:
@@ -544,3 +549,63 @@ async def test_damaged_removed_rests_are_left_out(
     store = CreatedHelpers(hass)
     await store.async_load()
     assert store.removed_rests() == []
+
+
+async def test_refresh_rests_follows_renamed_entities(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    """Renamed rest helpers: entity, `stat` and a removal begun take the new ID."""
+    registry = er.async_get(hass)
+    energy_entry = MockConfigEntry(domain="template", entry_id="energy")
+    power_entry = MockConfigEntry(domain="template", entry_id="power")
+    other_entry = MockConfigEntry(domain="template", entry_id="other")
+    for entry in (energy_entry, power_entry, other_entry):
+        entry.add_to_hass(hass)
+    registry.async_get_or_create(
+        "sensor", "template", "e", config_entry=energy_entry, suggested_object_id="r"
+    )
+    registry.async_get_or_create(
+        "sensor", "template", "p", config_entry=power_entry, suggested_object_id="r_w"
+    )
+    registry.async_get_or_create(
+        "sensor", "template", "o", config_entry=other_entry, suggested_object_id="o"
+    )
+    store = CreatedHelpers(hass)
+    await store.async_load()
+    await store.async_add(
+        "energy", {"kind": "rest_energy", "stat": "sensor.r", "entity_id": "sensor.r"}
+    )
+    await store.async_add(
+        "power", {"kind": "rest_power", "stat": "sensor.r", "entity_id": "sensor.r_w"}
+    )
+    await store.async_add("other", {"kind": "solar_power", "entity_id": "sensor.x"})
+    await store.async_add("gone", {"kind": "rest_power", "stat": "sensor.r"})
+    await store.async_add_removed(_removed("sensor.r", energy_entity="sensor.r"))  # type: ignore[arg-type]
+    store.async_refresh_rests()
+    assert store.rests() == ["sensor.r"]
+
+    registry.async_update_entity("sensor.r", new_entity_id="sensor.kitchen_rest")
+    registry.async_update_entity("sensor.r_w", new_entity_id="sensor.kitchen_rest_w")
+    assert store.rest_entities() == {"sensor.kitchen_rest", "sensor.kitchen_rest_w"}
+    assert store.rests() == ["sensor.kitchen_rest"]
+    # A helper without an entity (deleted meanwhile) keeps its record.
+    assert store.record("gone") == {"kind": "rest_power", "stat": "sensor.kitchen_rest"}
+    assert store.record("power") == {
+        "kind": "rest_power",
+        "stat": "sensor.kitchen_rest",
+        "entity_id": "sensor.kitchen_rest_w",
+    }
+    # Records of other kinds stay as they are.
+    assert store.record("other") == {"kind": "solar_power", "entity_id": "sensor.x"}
+    [removed] = store.removed_rests()
+    assert (removed["stat"], removed["energy_entity"]) == (
+        "sensor.kitchen_rest",
+        "sensor.kitchen_rest",
+    )
+    # Saved soon, without waiting for another change.
+    await hass.async_block_till_done()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=1))
+    await hass.async_block_till_done()
+    saved = hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"]
+    assert saved["records"]["energy"]["entity_id"] == "sensor.kitchen_rest"
+    assert saved["removed_rests"][0]["stat"] == "sensor.kitchen_rest"

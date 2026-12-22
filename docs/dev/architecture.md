@@ -141,10 +141,16 @@ recorded, the others still go.
 A rest device is an electricity device whose meter is our template helper: the parent's
 meter minus its other children (for Home: the home consumption minus the top-level
 devices). Records in the records file: `{kind: "rest_energy", stat, entity_id, offset,
-inputs, pending, …}` and `{kind: "rest_power", stat, entity_id, inputs, …}`, `stat` being
-the energy entity of the rest device. Which parent it belongs to is never stored: it is its
-`included_in_stat` in the settings. Rest devices enter and leave the settings only through
-the draft and the normal save.
+inputs, pending, saved, created, removed_power, …}` and `{kind: "rest_power", stat,
+entity_id, inputs, saved, created, …}`, `stat` being the energy entity of the rest device.
+`saved` marks a helper a saved setting used (as the device, as its `stat_rate`), `created`
+(UTC, ISO) when it was made, `removed_power` (`{name, entity_id}`) the power helper a write
+deleted. All optional fields, no store version change. Which parent it belongs to is never
+stored: it is its `included_in_stat` in the settings. Rest devices enter and leave the
+settings only through the draft and the normal save. Every sync, `rest_status`,
+`rest_parents` and `rest_entities()` first give the records the entity IDs the registry has
+now (`CreatedHelpers.async_refresh_rests`, by config entry): HA does not follow a rename in
+`device_consumption`, so the user fixes the settings and the formulas follow.
 
 - **`async_sync`** brings the helpers in line with given settings and never writes them.
   The energy is a difference of lifetime counters, so a new formula gets an `offset` that
@@ -156,12 +162,20 @@ the draft and the normal save.
 - **With `delete`** (save, restore, import, `retry_rest_sync`; inside the write lock) a
   rest gone from the settings has its helpers deleted and is remembered in
   `removed_rests` only if this write removed it (it is in `before`, the settings the
-  write started from; a retry passes none), it was never saved (made for a draft that
-  was discarded) or its removal was begun and failed. One removed outside the panel
+  write started from, and not in `written`, what the write sent; a retry passes
+  neither), it was never saved and is older than a day (made for a draft that was
+  discarded; a younger one may belong to another browser's draft and is listed in
+  `unsaved`, no hint) or its removal was begun and failed. One removed outside the panel
   earlier keeps its helpers and stays in `removed_outside` for the panel's hint
-  (`delete_rest_helpers`). A remembered one back in the settings is recreated with the
-  same entity IDs. A failure never undoes the write; the result's `rest_failed` names
-  the devices.
+  (`delete_rest_helpers`). A power helper that is not the device's `stat_rate` is
+  deleted only if this write moved `stat_rate` away from it (or it was never saved and
+  is old); else it is switched off and `rest_status` marks it `power_unused` for the
+  hint (`delete_rest_helpers` with `power`). A deleted power helper is remembered in
+  `removed_power` and made again with its entity ID once `stat_rate` names it again. A
+  remembered rest back in the settings is recreated with the same entity IDs; while
+  another entity has that ID nothing is made and `rest_status` shows the problem
+  `id_taken` (`runtime.rest_taken`). A failure never undoes the write; the result's
+  `rest_failed` names the devices.
 - **Without `delete`** (setup, waits and the energy update listener, `async_resync`)
   nothing is deleted. `energy_access.async_listen_updates` registers the listener at setup;
   HA awaits it inside its own update and offers no way to remove it, so it only schedules
@@ -266,7 +280,7 @@ All are `{DOMAIN}/<command>`, admin only (`@require_admin`) except `card`. Schem
 
 | Command | Takes | Returns |
 |---|---|---|
-| `get` | – | Settings with metadata (see `websocket_get`), `hints`, `dismissed_hints`, `inputs`, `solar_holds`, `solar_places`, `solar_counted`, `rest` (per rest device its parent, power and problem; `removed_outside`) |
+| `get` | – | Settings with metadata (see `websocket_get`), `hints`, `dismissed_hints`, `inputs`, `solar_holds`, `solar_places`, `solar_counted`, `rest` (per rest device its parent, power, `power_unused` and problem; `removed_outside`, `unsaved`) |
 | `validate`, `save` | `base_hash`, `changes` | Issues; `save` writes (backup first), then syncs the rest helpers (`rest_failed`, also from `restore` and `import`) |
 | `backups`, `restore` | `backup_id`, `base_hash` | |
 | `export`, `import_check`, `import` | `backup_id?`; `base_hash`, `document` | |
@@ -276,7 +290,7 @@ All are `{DOMAIN}/<command>`, admin only (`@require_admin`) except `card`. Schem
 | `create_sum_meter` | `kind`, `name`, `entity_ids`, `rate_entity_ids?`, `rate_name?`, `gross_ok?` | `entity_id`, `stat_rate` |
 | `create_rest_device` | `parent` (statistic or `home`), `name`, `power_name` | `entity_id`, `stat_rate` (or None) |
 | `add_rest_power` | `stat`, `name` | `stat_rate` |
-| `delete_rest_helpers` | `stat` (removed from the settings) | |
+| `delete_rest_helpers` | `stat` (removed from the settings), `power?` (only the power helper its device no longer uses) | |
 | `retry_rest_sync` | – | `rest_failed` |
 | `daily_check` | `stats`, `power?` ({energy: power}, draft pairings) | `{evidence: {stat: StatsEvidence}, unknown}` |
 | `solar_setup_preview` | `stat`, `solar`, `method?`, `drawn?`, `returned?`, `invert?`, `periodic?` ({entity: bool}), `base_hash` + `changes` (both or neither) | The plan, see below |

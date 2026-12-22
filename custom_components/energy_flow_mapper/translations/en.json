@@ -192,6 +192,9 @@
     },
     "rest_not_removed": {
       "message": "This rest device is still in the energy settings, or it is not one made by Energy Flow Mapper. Only the helpers of a rest device removed from the energy settings can be deleted here."
+    },
+    "rest_power_in_use": {
+      "message": "This power helper is still the power sensor of its rest device, or it is not one made by Energy Flow Mapper. Only a power helper its device no longer uses can be deleted here."
     }
   },
   "issues": {

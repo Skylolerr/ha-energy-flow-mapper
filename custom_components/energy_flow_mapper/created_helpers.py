@@ -6,7 +6,8 @@ import logging
 from collections.abc import Collection, Mapping
 from typing import Any, TypedDict
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
 
 from .const import (
@@ -21,6 +22,9 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 type Record = dict[str, Any]
+
+# The kinds of record of a rest device's helpers.
+REST_KINDS = ("rest_energy", "rest_power")
 
 
 class CreatedHelpersData(TypedDict):
@@ -154,6 +158,7 @@ class CreatedHelpers:
             minor_version=HELPER_RECORDS_STORAGE_MINOR_VERSION,
             atomic_writes=True,
         )
+        self._hass = hass
         self._entries: list[str] = []
         self._records: dict[str, Record] = {}
         self._removed_rests: list[RemovedRest] = []
@@ -206,11 +211,15 @@ class CreatedHelpers:
         ]
 
     def rest_entities(self) -> set[str]:
-        """Return the entities of every recorded rest helper, energy and power."""
+        """Return the entities of every recorded rest helper, energy and power.
+
+        As the entity registry names them now (`async_refresh_rests`).
+        """
+        self.async_refresh_rests()
         return {
             record["entity_id"]
             for record in self._records.values()
-            if record.get("kind") in ("rest_energy", "rest_power")
+            if record.get("kind") in REST_KINDS
             and isinstance(record.get("entity_id"), str)
         }
 
@@ -220,9 +229,47 @@ class CreatedHelpers:
             record["kind"]: entry_id
             for entry_id in self._entries
             if (record := self._records.get(entry_id)) is not None
-            and record.get("kind") in ("rest_energy", "rest_power")
+            and record.get("kind") in REST_KINDS
             and record.get("stat") == stat
         }
+
+    @callback
+    def async_refresh_rests(self) -> None:
+        """Give the rest records the entity IDs the entity registry has now.
+
+        A renamed helper keeps its config entry, but the records (and Home
+        Assistant's energy settings) still hold the old ID. The energy
+        entity is also the key (`stat`) of its rest device, in the power
+        record and in a removal begun. Saved soon if anything changed.
+        """
+        registry = er.async_get(self._hass)
+        renamed: dict[str, str] = {}
+        changed = False
+        for entry_id, record in self._records.items():
+            if record.get("kind") not in REST_KINDS:
+                continue
+            now = next(
+                (
+                    entity.entity_id
+                    for entity in er.async_entries_for_config_entry(registry, entry_id)
+                ),
+                None,
+            )
+            old = record.get("entity_id")
+            if now is None or now == old:
+                continue
+            if record.get("kind") == "rest_energy" and isinstance(old, str):
+                renamed[old] = now
+            self._records[entry_id] = {**record, "entity_id": now}
+            changed = True
+        for entry_id, record in self._records.items():
+            if record.get("kind") in REST_KINDS and record.get("stat") in renamed:
+                self._records[entry_id] = {**record, "stat": renamed[record["stat"]]}
+        for item in self._removed_rests:
+            if (new := renamed.get(item["stat"])) is not None:
+                item["stat"] = item["energy_entity"] = new
+        if changed:
+            self._records_store.async_delay_save(self._records_data, 0)
 
     async def async_update_record(
         self, entry_id: str, changes: Mapping[str, Any]
@@ -266,10 +313,11 @@ class CreatedHelpers:
     async def _save_entries(self) -> None:
         await self._store.async_save({"entries": self._entries})
 
+    def _records_data(self) -> HelperRecordsData:
+        return {"records": self._records, "removed_rests": self._removed_rests}
+
     async def _save_records(self) -> None:
-        await self._records_store.async_save(
-            {"records": self._records, "removed_rests": self._removed_rests}
-        )
+        await self._records_store.async_save(self._records_data())
 
     async def async_add(
         self, entry_id: str, record: Mapping[str, Any] | None = None

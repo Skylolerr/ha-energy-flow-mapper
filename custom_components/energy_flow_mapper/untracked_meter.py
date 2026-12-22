@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -37,6 +38,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.recorder import get_instance
+from homeassistant.util import dt as dt_util
 
 from . import energy_access
 from .candidates import async_external_statistics
@@ -77,6 +79,24 @@ _LOGGER = logging.getLogger(__name__)
 # The formula of a rest helper that counts nothing; the helper is switched off
 # with it (unavailable, nothing booked).
 NONE_TEMPLATE = "{{ none }}"
+# How long a rest helper no saved setting has used yet may still belong to a
+# draft (of another browser too) before a save deletes it.
+UNSAVED_GRACE = timedelta(hours=24)
+
+
+def _now() -> str:
+    """Return the time a record is made, as it stores it (`created`)."""
+    return dt_util.utcnow().isoformat()
+
+
+def _young(record: Record) -> bool:
+    """Return True if the helper was made less than `UNSAVED_GRACE` ago.
+
+    A record without `created` (made before it was kept) counts as old.
+    """
+    created = record.get("created")
+    when = dt_util.parse_datetime(created) if isinstance(created, str) else None
+    return when is not None and dt_util.utcnow() - when < UNSAVED_GRACE
 
 
 def _terms(terms: list[Term]) -> list[_Term]:
@@ -187,6 +207,7 @@ async def async_create_rest(  # noqa: PLR0913, PLR0917
                 "offset": offset,
                 "inputs": [list(term) for term in inputs.energy],
                 "pending": False,
+                "created": _now(),
             },
         )
         stat_rate = None
@@ -203,6 +224,7 @@ async def async_create_rest(  # noqa: PLR0913, PLR0917
                     "entity_id": stat_rate,
                     "inputs": [list(term) for term in inputs.power],
                     "pending": False,
+                    "created": _now(),
                 },
             )
     except Exception, asyncio.CancelledError:
@@ -221,7 +243,8 @@ async def async_add_rest_power(
     """Create the power helper of the recorded rest device `stat`; return its ID.
 
     For a rest whose parent or children have power sensors only now. The
-    panel then sets `stat_rate` of the device in its draft.
+    panel then sets `stat_rate` of the device in its draft. A power helper
+    remembered from before is forgotten: this one takes its place.
     """
     if not name.strip():
         raise _refused("rest_name_empty")
@@ -248,8 +271,13 @@ async def async_add_rest_power(
                 "entity_id": entity_id,
                 "inputs": [list(term) for term in inputs.power],
                 "pending": False,
+                "created": _now(),
             },
         )
+        if (helpers.record(made["rest_energy"]) or {}).get("removed_power"):
+            await helpers.async_update_record(
+                made["rest_energy"], {"removed_power": None}
+            )
     except Exception, asyncio.CancelledError:
         await asyncio.shield(helpers.async_undo(hass, [entry_id]))
         raise
@@ -265,6 +293,10 @@ async def async_add_rest_power(
 # again. `last` is the state it had when it was switched off (None: the
 # recorder's); the next formula goes on from it. `availability` keeps the
 # user's own availability template while the helper is switched off.
+# `saved` marks a helper a saved setting has used (the energy helper as a
+# device, the power helper as its `stat_rate`), `created` when it was made.
+# `removed_power` ({name, entity_id}) is the power helper a write deleted;
+# it is made again with that entity ID once `stat_rate` is it again (undo).
 
 
 def _lists(terms: list[Term] | None) -> list[list[Any]]:
@@ -503,6 +535,113 @@ async def _async_remove_helper(
     await helpers.async_discard(entry_id)
 
 
+def _taken(hass: HomeAssistant, entity_id: str) -> bool:
+    """Return True if another entity has the entity ID `entity_id` now."""
+    return (
+        er.async_get(hass).async_get(entity_id) is not None
+        or hass.states.get(entity_id) is not None
+    )
+
+
+class _IdTakenError(Exception):
+    """The entity ID a removed rest device is made again with is taken."""
+
+
+async def _async_forget_power(
+    hass: HomeAssistant, helpers: CreatedHelpers, energy_id: str, power_id: str
+) -> None:
+    """Delete the power helper of a rest device; remember it for undo.
+
+    It is remembered first, so a failure in between leaves the helper,
+    which the next sync deletes again.
+    """
+    power = helpers.record(power_id) or {}
+    if isinstance(entity := power.get("entity_id"), str):
+        removed = {"name": _title(hass, power_id), "entity_id": entity}
+        await helpers.async_update_record(energy_id, {"removed_power": removed})
+    await _async_remove_helper(hass, helpers, power_id)
+
+
+async def _async_recreate_power(
+    hass: HomeAssistant,
+    helpers: CreatedHelpers,
+    stat: str,
+    energy_id: str,
+    removed: dict[str, Any],
+) -> str | None:
+    """Make the remembered power helper again with its entity ID; return its entry.
+
+    It starts switched off; the sync then writes its formula. None while
+    another entity has that ID (it is tried again at the next sync). If
+    anything fails, the helper is removed again.
+    """
+    wanted = str(removed["entity_id"])
+    if _taken(hass, wanted):
+        return None
+    name = str(removed.get("name") or wanted)
+    entry_id, entity_id = await async_create_template(
+        hass, name, NONE_TEMPLATE, "power", available=False
+    )
+    try:
+        await helpers.async_add(
+            entry_id,
+            {
+                "kind": "rest_power",
+                "stat": stat,
+                "entity_id": _async_rename(hass, entity_id, wanted),
+                "inputs": [],
+                "pending": False,
+                "saved": True,
+            },
+        )
+        await helpers.async_update_record(energy_id, {"removed_power": None})
+    except Exception, asyncio.CancelledError:
+        await asyncio.shield(helpers.async_undo(hass, [entry_id]))
+        raise
+    return entry_id
+
+
+async def _async_sync_power(  # noqa: PLR0913
+    hass: HomeAssistant,
+    helpers: CreatedHelpers,
+    stat: str,
+    energy_id: str,
+    device: dict[str, Any],
+    *,
+    delete: bool,
+    moved: bool,
+) -> str | None:
+    """Bring the power helper of the rest device in line; return its entry ID.
+
+    It is marked `saved` while it is the device's `stat_rate`. One that is
+    not is deleted (`delete`) only if this write moved `stat_rate` away from
+    it (`moved`) or it was never saved and is old; else it stays (switched
+    off by the caller) and the panel hints. With `delete`, a remembered power
+    helper is made again once `stat_rate` names it again.
+    """
+    rate = device.get(RATE)
+    power_id = helpers.rest_helpers(stat).get("rest_power")
+    power = helpers.record(power_id) if power_id is not None else None
+    if power_id is not None and power is not None:
+        if rate == power.get("entity_id"):
+            if not power.get("saved"):
+                await helpers.async_update_record(power_id, {"saved": True})
+            return power_id
+        stale = moved or (not power.get("saved") and not _young(power))
+        if not (delete and stale):
+            return power_id
+        await _async_forget_power(hass, helpers, energy_id, power_id)
+    removed = (helpers.record(energy_id) or {}).get("removed_power")
+    if (
+        delete
+        and isinstance(removed, dict)
+        and isinstance(rate, str)
+        and removed.get("entity_id") == rate
+    ):
+        return await _async_recreate_power(hass, helpers, stat, energy_id, removed)
+    return None
+
+
 async def _async_sync_rest(  # noqa: PLR0913
     hass: HomeAssistant,
     runtime: EnergyFlowMapperData,
@@ -511,13 +650,15 @@ async def _async_sync_rest(  # noqa: PLR0913
     *,
     counting: bool,
     delete: bool,
+    moved: bool = False,
 ) -> None:
     """Bring the helpers of the rest device `device` (in `prefs`) in line.
 
     Its energy record is marked `saved` (seen in the settings) and a removal
-    remembered for it is forgotten (it is back with helpers). A power helper
-    counts only while the device's `stat_rate` is it; else it is deleted
-    (`delete`) or switched off.
+    remembered for it is forgotten (it is back with helpers; a power helper
+    that removal deleted is remembered with the device). A power helper
+    counts only while the device's `stat_rate` is it (`_async_sync_power`;
+    `moved`: this write moved `stat_rate` away from it).
     """
     helpers = runtime.helpers
     stat = device[STAT]
@@ -527,15 +668,21 @@ async def _async_sync_rest(  # noqa: PLR0913
     record = helpers.record(energy_id) or {}
     if not record.get("saved"):
         await helpers.async_update_record(energy_id, {"saved": True})
-        record["saved"] = True
     # Remembered from an earlier removal, it would count as one begun.
-    await helpers.async_pop_removed(stat)
-    power_id = made.get("rest_power")
+    earlier = await helpers.async_pop_removed(stat)
+    if (
+        earlier is not None
+        and earlier["power_entity"] is not None
+        and "rest_power" not in made
+        and not record.get("removed_power")
+    ):
+        removed = {"name": earlier["power_name"], "entity_id": earlier["power_entity"]}
+        await helpers.async_update_record(energy_id, {"removed_power": removed})
+    power_id = await _async_sync_power(
+        hass, helpers, stat, energy_id, device, delete=delete, moved=moved
+    )
+    record = helpers.record(energy_id) or {}
     power = helpers.record(power_id) if power_id is not None else None
-    stale_power = power is not None and device.get(RATE) != power.get("entity_id")
-    if power_id is not None and stale_power and delete:
-        await _async_remove_helper(hass, helpers, power_id)
-        power_id = power = None
     powered = power is not None and device.get(RATE) == power.get("entity_id")
     if not counting:
         if power_id is not None and power is not None:
@@ -642,11 +789,16 @@ async def _async_remove_rest(
         power_entity=power["entity_id"] if power is not None else None,
         parent=_removed_parent(runtime, stat),
     )
-    # A power helper deleted by an earlier, failed attempt is still known.
+    # A power helper deleted by an earlier, failed attempt is still known, as
+    # is one a write deleted before (`removed_power`).
     earlier = next((i for i in helpers.removed_rests() if i["stat"] == stat), None)
+    removed = energy.get("removed_power")
     if earlier is not None and item["power_entity"] is None:
         item["power_name"] = earlier["power_name"]
         item["power_entity"] = earlier["power_entity"]
+    if item["power_entity"] is None and isinstance(removed, dict):
+        item["power_name"] = str(removed.get("name") or "")
+        item["power_entity"] = removed.get("entity_id")
     await helpers.async_add_removed(item)
     if power_id is not None:
         await _async_remove_helper(hass, helpers, power_id)
@@ -670,9 +822,20 @@ async def _async_recreate(
 
     They start switched off and pending; the sync then writes the formula
     that goes on from the recorder's last value. The power helper only comes
-    back while the device's `stat_rate` is it. If anything fails, the helpers
-    made so far are removed again and the device stays on the list.
+    back while the device's `stat_rate` is it and its entity ID is free; else
+    the energy record remembers it (`removed_power`). If anything fails, the
+    helpers made so far are removed again and the device stays on the list.
+    Raises `_IdTakenError` (nothing made) while another entity has the energy
+    helper's entity ID.
     """
+    if _taken(hass, item["energy_entity"]):
+        raise _IdTakenError(item["energy_entity"])
+    power_entity = item["power_entity"]
+    with_power = (
+        power_entity is not None
+        and device.get(RATE) == power_entity
+        and not _taken(hass, power_entity)
+    )
     made: list[str] = []
     try:
         entry_id, entity_id = await async_create_template(
@@ -689,15 +852,22 @@ async def _async_recreate(
                     "offset": 0.0,
                     "inputs": [],
                     "pending": True,
+                    **(
+                        {
+                            "removed_power": {
+                                "name": item["power_name"],
+                                "entity_id": power_entity,
+                            }
+                        }
+                        if power_entity is not None and not with_power
+                        else {}
+                    ),
                 },
             )
         ]
-        if (
-            item["power_entity"] is not None
-            and device.get(RATE) == item["power_entity"]
-        ):
+        if with_power and power_entity is not None:
             power_name = item["power_name"] or f"{item['name']} power"
-            power_id, power_entity = await async_create_template(
+            power_id, made_power = await async_create_template(
                 hass, power_name, NONE_TEMPLATE, "power", available=False
             )
             made.append(power_id)
@@ -707,9 +877,7 @@ async def _async_recreate(
                     {
                         "kind": "rest_power",
                         "stat": item["stat"],
-                        "entity_id": _async_rename(
-                            hass, power_entity, item["power_entity"]
-                        ),
+                        "entity_id": _async_rename(hass, made_power, power_entity),
                         "inputs": [],
                         "pending": False,
                     },
@@ -723,40 +891,72 @@ async def _async_recreate(
     await helpers.async_pop_removed(item["stat"])
 
 
-async def async_sync(
+def _first(devices: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Return stat -> the first device with that statistic."""
+    return {d[STAT]: d for d in reversed(devices)}
+
+
+def _rate_moved(
+    before: dict[str, Any] | None, sent: dict[str, Any] | None, power: Record | None
+) -> bool:
+    """Return True if a write moved `stat_rate` away from the power helper.
+
+    `before` and `sent` are the device in the settings before the write and
+    in what it sent (None: not there).
+    """
+    entity = power.get("entity_id") if power is not None else None
+    return (
+        entity is not None
+        and before is not None
+        and before.get(RATE) == entity
+        and (sent.get(RATE) if sent is not None else None) != entity
+    )
+
+
+async def async_sync(  # noqa: PLR0913
     hass: HomeAssistant,
     runtime: EnergyFlowMapperData,
     prefs: Prefs,
     *,
     delete: bool,
     before: Prefs | None = None,
+    written: Prefs | None = None,
 ) -> list[str]:
     """Bring every recorded rest helper in line with `prefs`; never writes them.
 
-    The caller holds `runtime.lock`. For each rest device: in `prefs`, it is
-    marked saved; not the counting rest of its parent, it is unavailable;
-    else its formulas follow the settings, the energy without a step. A power
-    helper that is not the device's `stat_rate` is deleted (`delete`) or
-    unavailable. Gone from `prefs`, its helpers are deleted and it is
-    remembered for undo only with `delete` and only if this write removed it
-    (in `before`, the settings before a panel write; None for a retry), it
-    was never saved (made for a draft that was discarded) or its removal was
-    begun; else they are left alone and the panel hints. With `delete` the
-    remembered rest devices back in `prefs` are made again. Remembered ones
-    no backup and no setting refers to are forgotten.
+    The caller holds `runtime.lock`. First the records take the entity IDs
+    the registry has now (renamed helpers). For each rest device: in
+    `prefs`, it is marked saved; not the counting rest of its parent, it is
+    unavailable; else its formulas follow the settings, the energy without a
+    step. A power helper that is not the device's `stat_rate` is unavailable;
+    it is deleted only with `delete` when this write moved `stat_rate` away
+    from it or it was never saved and is old. Gone from `prefs`, its helpers
+    are deleted and it is remembered for undo only with `delete` and only if
+    this write removed it (in `before`, the settings before a panel write,
+    and not in `written`, what the write sent, default `prefs`; None for a
+    retry), it was never saved and is old (made for a draft that was
+    discarded: a draft may still hold a young one) or its removal was begun;
+    else they are left alone and the panel hints. With `delete` the
+    remembered rest devices back in `prefs` are made again, unless another
+    entity has their entity ID (`runtime.rest_taken`, a problem the panel
+    shows). Remembered ones no backup and no setting refers to are forgotten.
 
     A rest that fails is logged and its stat returned; the others go on.
     """
     helpers = runtime.helpers
-    devices = {d[STAT]: d for d in reversed(_devices(prefs))}
+    helpers.async_refresh_rests()
+    devices = _first(_devices(prefs))
     prefs = {**prefs, KEY_DEVICES: _devices(prefs)}
-    removed_now = _stats(_devices(before)) if before is not None else set()
+    old = _first(_devices(before)) if before is not None else {}
+    sent = _first(_devices(written)) if written is not None else devices
+    removed_now = set(old) - set(sent)
     removing = {item["stat"] for item in helpers.removed_rests()}
     backed_up: set[str] = set()
     for backup_devices in _backup_devices(runtime):
         backed_up |= _stats(backup_devices)
     failed: list[str] = []
     if delete:
+        runtime.rest_taken.clear()
         recorded = set(helpers.rests())
         for item in helpers.removed_rests():
             if (device := devices.get(item["stat"])) is not None and (
@@ -764,6 +964,8 @@ async def async_sync(
             ):
                 try:
                     await _async_recreate(hass, helpers, item, device)
+                except _IdTakenError:
+                    runtime.rest_taken[item["stat"]] = rest_parent(device)
                 except Exception:
                     _LOGGER.exception("Rest device %s could not be made", item["stat"])
                     failed.append(item["stat"])
@@ -776,6 +978,7 @@ async def async_sync(
         device = devices.get(stat)
         try:
             if device is not None:
+                power_id = helpers.rest_helpers(stat).get("rest_power")
                 await _async_sync_rest(
                     hass,
                     runtime,
@@ -783,11 +986,18 @@ async def async_sync(
                     device,
                     counting=counting.get(rest_parent(device)) == stat,
                     delete=delete,
+                    moved=_rate_moved(
+                        old.get(stat),
+                        sent.get(stat),
+                        helpers.record(power_id) if power_id is not None else None,
+                    ),
                 )
             elif delete and (
                 stat in removed_now
                 or stat in removing
-                or not _was_saved(runtime, stat, backed_up)
+                or not (
+                    _was_saved(runtime, stat, backed_up) or _young_rest(runtime, stat)
+                )
             ):
                 await _async_remove_rest(hass, runtime, stat)
         except Exception:
@@ -800,6 +1010,12 @@ async def async_sync(
     return failed
 
 
+def _young_rest(runtime: EnergyFlowMapperData, stat: str) -> bool:
+    """Return True if the energy helper of the rest device `stat` is young."""
+    helpers = runtime.helpers
+    return _young(helpers.record(helpers.rest_helpers(stat)["rest_energy"]) or {})
+
+
 async def async_delete_removed_rest(
     hass: HomeAssistant, runtime: EnergyFlowMapperData, prefs: Prefs, stat: str
 ) -> None:
@@ -808,6 +1024,7 @@ async def async_delete_removed_rest(
     Only for a recorded rest device that is not in `prefs`; it is remembered
     for undo like one a save removed. The caller holds `runtime.lock`.
     """
+    runtime.helpers.async_refresh_rests()
     if stat not in runtime.helpers.rests() or stat in {
         device[STAT] for device in _devices(prefs)
     }:
@@ -816,8 +1033,34 @@ async def async_delete_removed_rest(
     await _async_remove_rest(hass, runtime, stat)
 
 
+async def async_delete_unused_power(
+    hass: HomeAssistant, runtime: EnergyFlowMapperData, prefs: Prefs, stat: str
+) -> None:
+    """Delete the power helper of the rest device `stat` its `stat_rate` no longer is.
+
+    Only for a recorded rest device in `prefs` (`stat_rate` changed or
+    cleared outside the panel); it is remembered with the device for undo.
+    The caller holds `runtime.lock`.
+    """
+    helpers = runtime.helpers
+    helpers.async_refresh_rests()
+    device = _first(_devices(prefs)).get(stat)
+    made = helpers.rest_helpers(stat)
+    power_id = made.get("rest_power")
+    power = helpers.record(power_id) if power_id is not None else None
+    if (
+        device is None
+        or power_id is None
+        or power is None
+        or device.get(RATE) == power.get("entity_id")
+    ):
+        raise _refused("rest_power_in_use")
+    await _async_forget_power(hass, helpers, made["rest_energy"], power_id)
+
+
 def rest_parents(runtime: EnergyFlowMapperData, prefs: Prefs) -> dict[str, str]:
     """Return the counting rest devices of `prefs`: stat -> parent (or `HOME`)."""
+    runtime.helpers.async_refresh_rests()
     prefs = {**prefs, KEY_DEVICES: _devices(prefs)}
     counting = counting_rests(prefs, runtime.helpers.rests())
     return {stat: parent for parent, stat in counting.items()}
@@ -826,22 +1069,34 @@ def rest_parents(runtime: EnergyFlowMapperData, prefs: Prefs) -> dict[str, str]:
 def rest_status(runtime: EnergyFlowMapperData, prefs: Prefs) -> dict[str, Any]:
     """Return what the panel shows about the recorded rest devices.
 
-    Stat -> `{"parent", "power", "problem"}` for those in `prefs`: `power` is
-    the power helper's entity or None; `problem` None, `not_counting`,
-    `pending` or the reason the energy cannot be counted. And
-    `"removed_outside"`: the recorded rest devices not in `prefs`.
+    Stat -> `{"parent", "power", "power_unused", "problem"}` for those in
+    `prefs`: `power` is the power helper's entity or None, `power_unused`
+    True when a saved power helper is not the device's `stat_rate` any more
+    (changed outside the panel; it is switched off); `problem` None,
+    `not_counting`, `pending`, `id_taken` (a removed rest device back in the
+    settings cannot be made again: another entity has its entity ID) or the
+    reason the energy cannot be counted. `"removed_outside"`: the recorded
+    rest devices not in `prefs`, and `"unsaved"` those of them no saved
+    setting has held yet (a draft's, no hint).
     """
     helpers = runtime.helpers
+    helpers.async_refresh_rests()
     rests = helpers.rests()
-    devices = {d[STAT]: d for d in reversed(_devices(prefs))}
+    devices = _first(_devices(prefs))
     prefs = {**prefs, KEY_DEVICES: _devices(prefs)}
     counting = counting_rests(prefs, rests)
+    backed_up: set[str] = set()
+    for backup_devices in _backup_devices(runtime):
+        backed_up |= _stats(backup_devices)
     status: dict[str, Any] = {}
     removed: list[str] = []
+    unsaved: list[str] = []
     for stat in rests:
         device = devices.get(stat)
         if device is None:
             removed.append(stat)
+            if not _was_saved(runtime, stat, backed_up):
+                unsaved.append(stat)
             continue
         parent = rest_parent(device)
         made = helpers.rest_helpers(stat)
@@ -859,7 +1114,19 @@ def rest_status(runtime: EnergyFlowMapperData, prefs: Prefs) -> dict[str, Any]:
         status[stat] = {
             "parent": parent,
             "power": power["entity_id"] if power is not None else None,
+            "power_unused": power is not None
+            and bool(power.get("saved"))
+            and device.get(RATE) != power.get("entity_id"),
             "problem": problem,
         }
+    for stat, parent in runtime.rest_taken.items():
+        if stat in devices and stat not in status:
+            status[stat] = {
+                "parent": parent,
+                "power": None,
+                "power_unused": False,
+                "problem": "id_taken",
+            }
     status["removed_outside"] = removed
+    status["unsaved"] = unsaved
     return status

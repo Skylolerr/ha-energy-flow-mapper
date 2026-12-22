@@ -140,6 +140,7 @@ from .untracked_meter import (
     async_add_rest_power,
     async_create_rest,
     async_delete_removed_rest,
+    async_delete_unused_power,
     async_sync,
     rest_parents,
     rest_status,
@@ -624,9 +625,9 @@ async def _async_write_with_backup(
     Home Assistant refuses leaves them as they were. The result's hash covers
     the preferences and the stored groups as they are afterwards. Then the
     rest helpers follow the new settings (those of rest devices that `old`
-    has and the new settings not are deleted); `rest_failed` names the rest
-    devices that could not, the write stands anyway. The caller holds the runtime's
-    lock.
+    has and this write did not send are deleted, as are power helpers whose
+    `stat_rate` it moved away); `rest_failed` names the rest devices that
+    could not, the write stands anyway. The caller holds the runtime's lock.
     """
     runtime = _runtime(connection.hass)
     energy_access.validate(update)
@@ -652,7 +653,7 @@ async def _async_write_with_backup(
         "hash": state_hash(prefs, clean_groups(runtime.groups.groups(), prefs)),
         ATTR_BACKUP_ID: backup_id,
         "rest_failed": await _async_sync_rests(
-            connection.hass, runtime, prefs, before=old
+            connection.hass, runtime, prefs, before=old, written={**old, **update}
         ),
     }
 
@@ -663,17 +664,21 @@ async def _async_sync_rests(
     prefs: Prefs,
     *,
     before: Prefs | None = None,
+    written: Prefs | None = None,
 ) -> list[str]:
     """Bring the rest helpers in line with `prefs`, deleting what a write removed.
 
-    `before` are the settings before the write (None for a retry): a rest
-    device in them and not in `prefs` is deleted, as is one never saved; one
-    removed outside the panel earlier stays for the panel's hint. Return the
-    rest devices that failed; never raises: a sync that fails as a whole
-    names every recorded rest device. The caller holds the lock.
+    `before` are the settings before the write (None for a retry) and
+    `written` what the write sent: a rest device in `before` and not in
+    `written` is deleted, as is an old one never saved; one removed outside
+    the panel stays for the panel's hint. Return the rest devices that
+    failed; never raises: a sync that fails as a whole names every recorded
+    rest device. The caller holds the lock.
     """
     try:
-        return await async_sync(hass, runtime, prefs, delete=True, before=before)
+        return await async_sync(
+            hass, runtime, prefs, delete=True, before=before, written=written
+        )
     except Exception:
         _LOGGER.exception("Updating the rest devices failed")
         return runtime.helpers.rests()
@@ -949,6 +954,7 @@ async def websocket_add_rest_power(
     {
         vol.Required("type"): f"{DOMAIN}/delete_rest_helpers",
         vol.Required("stat"): str,
+        vol.Optional("power", default=False): bool,
     }
 )
 @require_admin
@@ -959,12 +965,16 @@ async def websocket_delete_rest_helpers(
     """Delete the helpers of a rest device removed outside the panel.
 
     Refused for a device in the saved settings and for anything that is no
-    recorded rest device.
+    recorded rest device. With `power`, only the power helper of a rest
+    device in the settings whose `stat_rate` it no longer is.
     """
     runtime = _runtime(hass)
     async with runtime.lock:
         prefs = await energy_access.async_get_prefs(hass)
-        await async_delete_removed_rest(hass, runtime, prefs, msg["stat"])
+        if msg["power"]:
+            await async_delete_unused_power(hass, runtime, prefs, msg["stat"])
+        else:
+            await async_delete_removed_rest(hass, runtime, prefs, msg["stat"])
     connection.send_result(msg["id"])
 
 

@@ -192,6 +192,9 @@
     },
     "rest_not_removed": {
       "message": "Questo dispositivo resto è ancora nelle impostazioni energetiche, oppure non è stato creato da Energy Flow Mapper. Qui si possono eliminare solo gli aiutanti di un dispositivo resto rimosso dalle impostazioni energetiche."
+    },
+    "rest_power_in_use": {
+      "message": "Questo aiutante di potenza è ancora il sensore di potenza del suo dispositivo resto, oppure non è stato creato da Energy Flow Mapper. Qui si può eliminare solo un aiutante di potenza che il suo dispositivo non usa più."
     }
   },
   "issues": {
