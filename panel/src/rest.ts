@@ -46,9 +46,15 @@ function readable(stat: string, info: (stat: string) => StatInfo | undefined): b
   return ENTITY_ID.test(stat) && info(stat)?.stat_type !== "external";
 }
 
-/** The children a rest of `parent` subtracts (the energy terms with a minus), or none. */
+/**
+ * The devices a rest of `parent` subtracts (the energy terms with a minus that
+ * are devices: Home's grid export or battery charge are none), or none.
+ */
 export function restChildren(prefs: RestPrefs, parent: string, rests: readonly string[]): string[] {
-  return (restInputs(prefs, parent, rests).energy ?? []).filter(([, sign]) => sign < 0).map(([stat]) => stat);
+  const devices = new Set(prefs.device_consumption.map((device) => device.stat_consumption));
+  return (restInputs(prefs, parent, rests).energy ?? [])
+    .filter(([stat, sign]) => sign < 0 && devices.has(stat))
+    .map(([stat]) => stat);
 }
 
 /**

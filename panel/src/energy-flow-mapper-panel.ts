@@ -5396,10 +5396,13 @@ export class EnergyFlowMapperPanel extends LitElement {
     return html`<h2>${this._t("rest_title")}</h2>
       ${this._nameField()}
       ${children.length
-        ? html`<p class="hint">${this._t(home ? "rest_text_home" : "rest_text", { name, parent: parentName })}</p>
-            <ul class="rest-children">
-              ${children.map((stat) => html`<li data-stat=${stat}>${this._name(stat)}</li>`)}
-            </ul>`
+        ? html`<p class="hint rest-text">
+            ${this._t(home ? "rest_text_home" : "rest_text", {
+              name,
+              parent: parentName,
+              children: children.map((stat) => this._name(stat)).join(", "),
+            })}
+          </p>`
         : nothing}
       ${reason === null
         ? html`<p class="hint rest-power">

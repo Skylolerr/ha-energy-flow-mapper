@@ -7581,6 +7581,30 @@ describe("rest devices", () => {
     expect(dialogButton(el, "Create as a device").disabled).toBe(true);
   });
 
+  it("names what the rest subtracts in one sentence", async () => {
+    const el = await mount(mockHass());
+    el._dialog = { kind: "rest", parent: "sensor.server" };
+    el._renameValue = "Server & co untracked";
+    await settle(el);
+    // No list of its own (it looked like a heading): the names end the sentence.
+    expect(dialogEl(el).querySelector(".rest-children")).toBeNull();
+    const sentence = dialogEl(el).querySelector<HTMLElement>(".rest-text")!;
+    expect(sentence.textContent!.replace(/\s+/g, " ")).toContain(": Server & co minus Sonos amp.");
+    el._dialog = { kind: "rest", parent: "home" };
+    await settle(el);
+    expect(dialogEl(el).querySelector(".rest-text")!.textContent).toContain(
+      "the home consumption minus Server & co, TV.",
+    );
+    // The same sentence in every language.
+    for (const [language, minus] of [["de", "minus"], ["fr", "moins"], ["it", "meno"]]) {
+      const other = await mount(mockHass(language));
+      other._dialog = { kind: "rest", parent: "sensor.server" };
+      other._renameValue = "x";
+      await settle(other);
+      expect(dialogEl(other).querySelector(".rest-text")!.textContent).toContain(`Server & co ${minus} Sonos amp.`);
+    }
+  });
+
   it("refuses with the reason", async () => {
     // A child that resets daily (known from the last load): the entry says so.
     const mock = mockHass();

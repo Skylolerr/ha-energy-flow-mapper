@@ -47,6 +47,12 @@ describe("restCheck and restBlocked", () => {
 
   it("subtracts the children that are no rest devices", () => {
     expect(restChildren(prefs, "sensor.kitchen", rests)).toEqual(["sensor.oven"]);
+    // Home's subtracted sources (grid export, battery charge) are no devices.
+    const home = {
+      energy_sources: [{ type: "grid", stat_energy_from: "sensor.import", stat_energy_to: "sensor.export" }],
+      device_consumption: devices,
+    };
+    expect(restChildren(home, "home", [])).toEqual(["sensor.kitchen"]);
     expect(restCheck(prefs, "sensor.kitchen", rests, none).power).toEqual([
       ["sensor.kitchen_power", 1],
       ["sensor.oven_power", -1],
