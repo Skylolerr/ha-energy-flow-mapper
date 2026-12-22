@@ -7421,3 +7421,333 @@ describe("safety-net hints and list polish", () => {
     expect(text).toContain("put the circuit’s own meter back with ⋮ → “Replace with …”");
   });
 });
+
+describe("rest devices", () => {
+  const REST = "sensor.server_untracked";
+
+  function dialogEl(el: EnergyFlowMapperPanel): HTMLDialogElement {
+    return root(el).querySelector("dialog")!;
+  }
+
+  function dialogButton(el: EnergyFlowMapperPanel, label: string): HTMLButtonElement {
+    const button = [...dialogEl(el).querySelectorAll("button")].find((b) => b.textContent!.includes(label));
+    if (!button) {
+      throw new Error(`No dialog button "${label}"`);
+    }
+    return button;
+  }
+
+  function dialogText(el: EnergyFlowMapperPanel): string {
+    return dialogEl(el).textContent!.replace(/\s+/g, " ");
+  }
+
+  function untrackedBlock(el: EnergyFlowMapperPanel, parent: string): HTMLElement | null {
+    return root(el).querySelector<HTMLElement>(`.block.untracked[data-parent="${parent}"]`);
+  }
+
+  /** The server's rest device, saved: in the settings and recorded. */
+  function savedRest(rate: string | null = null): Mock {
+    const mock = mockHass();
+    const snap = snapshot();
+    snap.prefs.device_consumption.push({
+      stat_consumption: REST,
+      ...(rate ? { stat_rate: rate } : {}),
+      included_in_stat: "sensor.server",
+    });
+    snap.stats[REST] = info(REST, "Server untracked", { stat_type: "template", created_helper: true });
+    snap.rest = { [REST]: { parent: "sensor.server", power: rate, problem: null }, removed_outside: [] };
+    mock.responses["energy_flow_mapper/get"] = snap;
+    return mock;
+  }
+
+  it("untracked block menu offers creating a device", async () => {
+    const el = await mount(mockHass());
+    const block = untrackedBlock(el, "sensor.server")!;
+    expect(block.getAttribute("role")).toBe("button");
+    expect(block.getAttribute("tabindex")).toBe("0");
+    block.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle(el);
+    expect(el._dialog).toEqual({ kind: "untracked", parent: "sensor.server" });
+    const create = dialogButton(el, "Create as a device");
+    expect(create.disabled).toBe(false);
+    create.click();
+    await settle(el);
+    expect(el._dialog).toMatchObject({ kind: "rest", parent: "sensor.server" });
+    expect(dialogEl(el).querySelector<HTMLInputElement>('input[type="text"]')!.value).toBe("Server & co untracked");
+    // A click opens it too; so does Space.
+    el._dialog = null;
+    await settle(el);
+    untrackedBlock(el, "sensor.server")!.click();
+    await settle(el);
+    expect(el._dialog).toEqual({ kind: "untracked", parent: "sensor.server" });
+    el._dialog = null;
+    await settle(el);
+    untrackedBlock(el, "sensor.server")!.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+    await settle(el);
+    expect(el._dialog).toEqual({ kind: "untracked", parent: "sensor.server" });
+    // The device's own menu has the entry as well; a device without children has none.
+    el._dialog = { kind: "actions", stat: "sensor.server" };
+    await settle(el);
+    expect(dialogButton(el, "Track as a device").disabled).toBe(false);
+    el._dialog = { kind: "actions", stat: "sensor.tv" };
+    await settle(el);
+    expect(dialogText(el)).not.toContain("Track as a device");
+  });
+
+  it("creates a rest device into the draft", async () => {
+    const mock = mockHass();
+    mock.responses["energy_flow_mapper/create_rest_device"] = () => {
+      // The backend records it right away; the settings get it only on save.
+      const snap = snapshot();
+      snap.rest = { removed_outside: [REST] };
+      mock.responses["energy_flow_mapper/get"] = snap;
+      return { entity_id: REST, stat_rate: "sensor.server_untracked_power" };
+    };
+    const el = await mount(mock);
+    el._dialog = { kind: "actions", stat: "sensor.server" };
+    await settle(el);
+    dialogButton(el, "Track as a device").click();
+    await settle(el);
+    // The children are checked for daily resets, as for a sum.
+    expect(lastCall(mock, "energy_flow_mapper/daily_check")).toMatchObject({
+      stats: ["sensor.sonos"],
+      power: { "sensor.sonos": "sensor.sonos_power" },
+    });
+    expect(dialogText(el)).toContain("Sonos amp");
+    expect(dialogText(el)).toContain("Server & co untracked power");
+    dialogButton(el, "Create").click();
+    await settle(el);
+    expect(lastCall(mock, "energy_flow_mapper/create_rest_device")).toEqual({
+      type: "energy_flow_mapper/create_rest_device",
+      parent: "sensor.server",
+      name: "Server & co untracked",
+      power_name: "Server & co untracked power",
+    });
+    expect(el._dialog).toBeNull();
+    expect(el._changes).toEqual([
+      { type: "add", stat: REST, parent: "sensor.server", stat_rate: "sensor.server_untracked_power" },
+    ]);
+    expect(el._selected).toBe(REST);
+    expect(text(el)).toContain("“Server & co untracked” created");
+    // The rest device is marked; its parent's untracked block is gone.
+    expect(node(el, REST).querySelector(".rest-mark")).not.toBeNull();
+    expect(untrackedBlock(el, "sensor.server")).toBeNull();
+    // One rest per parent: the entry now says why not.
+    el._dialog = { kind: "actions", stat: "sensor.server" };
+    await settle(el);
+    expect(dialogButton(el, "Track as a device").disabled).toBe(true);
+    expect(dialogText(el)).toContain("already has a device for its untracked consumption");
+    el._dialog = null;
+    // One undo takes it back; the untracked block returns.
+    el._undoChange();
+    await settle(el);
+    expect(el._changes).toEqual([]);
+    expect(untrackedBlock(el, "sensor.server")).not.toBeNull();
+  });
+
+  it("creates the rest device of Home at the top level", async () => {
+    const mock = mockHass();
+    mock.responses["energy_flow_mapper/create_rest_device"] = () => {
+      const snap = snapshot();
+      snap.rest = { removed_outside: ["sensor.home_untracked"] };
+      mock.responses["energy_flow_mapper/get"] = snap;
+      return { entity_id: "sensor.home_untracked", stat_rate: null };
+    };
+    const el = await mount(mock);
+    // Home has no untracked block without a home value; its own block opens the menu.
+    expect(untrackedBlock(el, "home")).toBeNull();
+    const home = root(el).querySelector<HTMLElement>(".block.home")!;
+    expect(home.getAttribute("role")).toBe("button");
+    home.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle(el);
+    expect(el._dialog).toEqual({ kind: "untracked", parent: "home" });
+    dialogButton(el, "Create as a device").click();
+    await settle(el);
+    expect(dialogEl(el).querySelector<HTMLInputElement>('input[type="text"]')!.value).toBe("Home untracked");
+    // Home has power only from a home meter.
+    expect(dialogText(el)).toContain("No power");
+    dialogButton(el, "Create").click();
+    await settle(el);
+    expect(lastCall(mock, "energy_flow_mapper/create_rest_device")).toMatchObject({
+      parent: "home",
+      name: "Home untracked",
+      power_name: "Home untracked power",
+    });
+    expect(el._changes).toEqual([{ type: "add", stat: "sensor.home_untracked", parent: null }]);
+    expect(node(el, "sensor.home_untracked").querySelector(".rest-mark")).not.toBeNull();
+    // Home's menu now says why not a second one.
+    home.click();
+    await settle(el);
+    expect(dialogButton(el, "Create as a device").disabled).toBe(true);
+  });
+
+  it("refuses with the reason", async () => {
+    // A child that resets daily (known from the last load): the entry says so.
+    const mock = mockHass();
+    const snap = snapshot();
+    snap.stats["sensor.sonos"] = info("sensor.sonos", "Sonos amp", { daily_reset: true });
+    mock.responses["energy_flow_mapper/get"] = snap;
+    const el = await mount(mock);
+    el._dialog = { kind: "actions", stat: "sensor.server" };
+    await settle(el);
+    expect(dialogButton(el, "Track as a device").disabled).toBe(true);
+    expect(dialogText(el)).toContain("resets its counter every day");
+    untrackedBlock(el, "sensor.server")!.click();
+    await settle(el);
+    expect(dialogButton(el, "Create as a device").disabled).toBe(true);
+    expect(dialogText(el)).toContain("resets its counter every day");
+
+    // Found by the check in the dialog: Create is disabled with the reason.
+    const checked = mockHass();
+    checked.responses["energy_flow_mapper/daily_check"] = (msg: { stats: string[] }) => ({
+      unknown: false,
+      evidence: Object.fromEntries(
+        msg.stats.map((stat) => [
+          stat,
+          { periodic: true, certain: true, reason: "drops", drops: [], went_negative: false, series: [] },
+        ]),
+      ),
+    });
+    // A new panel, without the draft the last one kept.
+    localStorage.clear();
+    const el2 = await mount(checked);
+    el2._dialog = { kind: "actions", stat: "sensor.server" };
+    await settle(el2);
+    dialogButton(el2, "Track as a device").click();
+    await settle(el2);
+    expect(dialogButton(el2, "Create").disabled).toBe(true);
+    expect(dialogText(el2)).toContain("resets its counter every day");
+    expect(dialogText(el2)).toContain("Sonos amp:");
+
+    // The backend refuses: the dialog stays with its reason.
+    const refused = mockHass();
+    refused.responses["energy_flow_mapper/create_rest_device"] = {
+      translation_key: "rest_inputs_unavailable",
+      message: "no value",
+    };
+    // A new panel, without the draft the last one kept.
+    localStorage.clear();
+    const el3 = await mount(refused);
+    el3._dialog = { kind: "actions", stat: "sensor.server" };
+    await settle(el3);
+    dialogButton(el3, "Track as a device").click();
+    await settle(el3);
+    dialogButton(el3, "Create").click();
+    await settle(el3);
+    expect(el3._dialog).toMatchObject({ kind: "rest", parent: "sensor.server" });
+    expect(dialogText(el3)).toContain("A meter involved has no value right now");
+    expect(el3._changes).toEqual([]);
+  });
+
+  it("rest block is marked and cannot take drops", async () => {
+    const mock = savedRest();
+    const el = await mount(mock);
+    const rest = node(el, REST);
+    // Marked also while "mark helpers" is off, and not draggable.
+    expect(el._typeMarks).toBe(false);
+    expect(rest.querySelector(".rest-mark")).not.toBeNull();
+    expect(rest.getAttribute("draggable")).not.toBe("true");
+    expect(untrackedBlock(el, "sensor.server")).toBeNull();
+    // Nothing can be dropped on it: a device, or a free sensor.
+    drag(node(el, "sensor.tv"), rest);
+    await settle(el);
+    expect(el._changes).toEqual([]);
+    expect(el._canDrop(REST)).toBe(false);
+    // Nor is it a target of "Move".
+    el._dialog = { kind: "move", stat: "sensor.tv" };
+    await settle(el);
+    expect(dialogEl(el).querySelector(`button.target[data-target="${REST}"]`)).toBeNull();
+    // Its menu: show the sensor, remove; no move, rename or sum.
+    el._dialog = { kind: "actions", stat: REST };
+    await settle(el);
+    const labels = [...dialogEl(el).querySelectorAll("button")].map((b) => b.textContent!.trim());
+    expect(labels).toContain("Show sensor");
+    expect(labels).not.toContain("Move");
+    expect(labels).not.toContain("Create sum meter");
+    const shown = vi.fn();
+    el.addEventListener("hass-more-info", shown);
+    dialogButton(el, "Show sensor").click();
+    await settle(el);
+    expect((shown.mock.calls[0][0] as CustomEvent).detail).toEqual({ entityId: REST });
+    el._dialog = { kind: "actions", stat: REST };
+    await settle(el);
+    dialogButton(el, "Remove").click();
+    await settle(el);
+    expect(el._changes).toEqual([{ type: "remove", stat: REST }]);
+    // Removed in the draft: the untracked block is back.
+    expect(untrackedBlock(el, "sensor.server")).not.toBeNull();
+  });
+
+  it("offers adding power", async () => {
+    const mock = savedRest();
+    mock.responses["energy_flow_mapper/add_rest_power"] = { stat_rate: "sensor.server_untracked_power" };
+    const el = await mount(mock);
+    el._dialog = { kind: "actions", stat: REST };
+    await settle(el);
+    dialogButton(el, "Add power").click();
+    await settle(el);
+    expect(lastCall(mock, "energy_flow_mapper/add_rest_power")).toEqual({
+      type: "energy_flow_mapper/add_rest_power",
+      stat: REST,
+      name: "Server untracked power",
+    });
+    expect(el._changes).toEqual([{ type: "set_rate", stat: REST, stat_rate: "sensor.server_untracked_power" }]);
+    // With power, no second offer.
+    el._dialog = { kind: "actions", stat: REST };
+    await settle(el);
+    expect(dialogText(el)).not.toContain("Add power");
+
+    // Not while a child has no power sensor.
+    const without = savedRest();
+    const snap = without.responses["energy_flow_mapper/get"] as Snapshot;
+    delete snap.prefs.device_consumption[1].stat_rate;
+    // A new panel, without the draft the last one kept.
+    localStorage.clear();
+    const el2 = await mount(without);
+    el2._dialog = { kind: "actions", stat: REST };
+    await settle(el2);
+    expect(dialogText(el2)).not.toContain("Add power");
+
+    // A refusal is shown, nothing changes.
+    const refused = savedRest();
+    refused.responses["energy_flow_mapper/add_rest_power"] = { translation_key: "rest_unknown", message: "no" };
+    // A new panel, without the draft the last one kept.
+    localStorage.clear();
+    const el3 = await mount(refused);
+    el3._dialog = { kind: "actions", stat: REST };
+    await settle(el3);
+    dialogButton(el3, "Add power").click();
+    await settle(el3);
+    expect(el3._changes).toEqual([]);
+    expect(text(el3)).toContain("This is not a rest device made by Energy Flow Mapper");
+  });
+
+  it("no rest entries on water", async () => {
+    const mock = mockHass();
+    const snap = snapshot();
+    snap.prefs.energy_sources.push({ type: "water", stat_energy_from: "sensor.water_main" });
+    snap.prefs.device_consumption_water = [
+      { stat_consumption: "sensor.house_water", stat_rate: "sensor.house_flow" },
+      { stat_consumption: "sensor.shower", stat_rate: "sensor.shower_flow", included_in_stat: "sensor.house_water" },
+    ];
+    const water = { unit: "m³", device_class: "water" };
+    snap.stats["sensor.water_main"] = info("sensor.water_main", "Water main", water);
+    snap.stats["sensor.house_water"] = info("sensor.house_water", "House water", water);
+    snap.stats["sensor.shower"] = info("sensor.shower", "Shower", water);
+    mock.responses["energy_flow_mapper/get"] = snap;
+    mock.hass.states["sensor.house_flow"] = entity("sensor.house_flow", "0.5", "m³/h");
+    mock.hass.states["sensor.shower_flow"] = entity("sensor.shower_flow", "6", "L/min");
+    const el = await mount(mock);
+    el.setTab("water");
+    await settle(el);
+    const block = untrackedBlock(el, "sensor.house_water")!;
+    expect(block).not.toBeNull();
+    expect(block.getAttribute("role")).toBeNull();
+    block.click();
+    await settle(el);
+    expect(el._dialog).toBeNull();
+    el._dialog = { kind: "actions", stat: "sensor.house_water" };
+    await settle(el);
+    expect(dialogText(el)).not.toContain("Track as a device");
+  });
+});

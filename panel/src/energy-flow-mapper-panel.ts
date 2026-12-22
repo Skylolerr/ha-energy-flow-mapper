@@ -6,6 +6,7 @@ import {
   buildTree,
   coverage,
   canMove,
+  countingRests,
   displayName,
   ambiguousDevices,
   homeNow,
@@ -31,6 +32,7 @@ import {
   solarPlaces,
   SOLAR_AT_HOME,
   type SourceRow,
+  restParent,
 } from "./draft";
 import { anonymize, diagramSize, diagramSvg, type ExportBlock, type ExportEdge, svgToPng } from "./export";
 import {
@@ -43,7 +45,8 @@ import {
   groupDevices,
   newGroupId,
 } from "./groups";
-import { icon, typeIcon, typePath } from "./icons";
+import { icon, restIcon, typeIcon, typePath } from "./icons";
+import { REST_REASON_KEYS, restBlocked, restCheck, restChildren, type RestPrefs, restStats } from "./rest";
 import {
   devicesCountText,
   edgeDashed,
@@ -264,7 +267,16 @@ type Dialog =
    * `solar` is the solar source the user came with (from a sum), if any;
    * `resume` the setup's state when it comes back from a power dialog.
    */
-  | { kind: "solar"; stat: string; solar?: string; resume?: SolarSetupState; place?: boolean };
+  | { kind: "solar"; stat: string; solar?: string; resume?: SolarSetupState; place?: boolean }
+  /** The menu of an untracked block, and of Home: make the untracked consumption a device. */
+  | { kind: "untracked"; parent: string }
+  /**
+   * Create the rest device of `parent` (a device's statistic or HOME_ID); the
+   * name is in `_renameValue`. `error` is why the last *Create* failed.
+   */
+  | { kind: "rest"; parent: string; error?: string };
+
+type RestDialog = Extract<Dialog, { kind: "rest" }>;
 
 type SolarDialog = Extract<Dialog, { kind: "solar" }>;
 
@@ -656,6 +668,16 @@ export class EnergyFlowMapperPanel extends LitElement {
       const { evidence, failed, pending } = this._sumCheck;
       const missing = all.filter((stat) => !(stat in evidence) && !failed.includes(stat) && !pending.includes(stat));
       if (missing.length > 0 && sumSolar(sum, all, this._dialog.grossOk) === null) {
+        void this._checkSum(missing);
+      }
+    }
+    // The devices an open rest dialog subtracts are checked the same way.
+    if (this._dialog?.kind === "rest") {
+      const { evidence, failed, pending } = this._sumCheck;
+      const missing = restChildren(this._restPrefs(), this._dialog.parent, [...this._rests()]).filter(
+        (stat) => !(stat in evidence) && !failed.includes(stat) && !pending.includes(stat),
+      );
+      if (missing.length > 0) {
         void this._checkSum(missing);
       }
     }
@@ -1754,6 +1776,10 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (dragged.kind === "solar") {
       return !target.startsWith(SOURCE_TARGET) && this._solarDrop(dragged.stat, this._solarTarget(target)) !== null;
     }
+    // A rest device takes no children and moves only with its parent.
+    if (this._isRest(target) || (dragged.kind === "device" && this._isRest(dragged.stat))) {
+      return false;
+    }
     if (target.startsWith(SOURCE_TARGET)) {
       if (dragged.kind === "device") {
         return target.startsWith(`${SOURCE_TARGET}home:`) && this._canUseHomeMeter(dragged.stat);
@@ -2308,6 +2334,151 @@ export class EnergyFlowMapperPanel extends LitElement {
     return `${base} ${this._t(flow ? "flow_suffix" : "power_suffix")}`;
   }
 
+  // --- rest devices -----------------------------------------------------------
+
+  /** The electricity settings of the draft, as the rest rules read them. */
+  private _restPrefs(): RestPrefs {
+    return { energy_sources: this.draftSources, device_consumption: this.draftOf("electricity") };
+  }
+
+  /**
+   * The rest devices: the recorded ones in the saved settings, and the
+   * recorded ones the draft adds (created in this draft, not saved yet).
+   */
+  _rests(): Set<string> {
+    return new Set(restStats(this._snapshot?.rest, this.draftOf("electricity")));
+  }
+
+  /** Whether `stat` is a rest device of the electricity tab. */
+  private _isRest(stat: string): boolean {
+    return this._tab === "electricity" && this._rests().has(stat);
+  }
+
+  /** The parents (HOME_ID for Home) whose rest device counts their untracked consumption. */
+  private _withRest(): Set<string> {
+    if (this._tab !== "electricity") {
+      return new Set();
+    }
+    return new Set(countingRests(this._restPrefs(), [...this._rests()]).keys());
+  }
+
+  /** The name of a rest device's parent: a device, or Home. */
+  private _restParentName(parent: string): string {
+    return parent === HOME_ID ? this._t("home") : this._name(parent, this.draftOf("electricity"));
+  }
+
+  /** «Kitchen untracked power» for the rest device «Kitchen untracked». */
+  private _restPowerName(name: string): string {
+    return `${name} ${this._t("rest_power_suffix")}`;
+  }
+
+  /** Whether the menu of a device offers a rest device: electricity, a device with children. */
+  private _offersRest(stat: string): boolean {
+    return (
+      this._tab === "electricity" &&
+      !this._rests().has(stat) &&
+      this.draft.some((d) => d.included_in_stat === stat)
+    );
+  }
+
+  /**
+   * The menu entry that opens the rest dialog for `parent`, disabled with the
+   * reason when no rest device can be made (a daily reset known from the last
+   * load; the dialog checks the children again).
+   */
+  private _restEntry(parent: string, label: "rest_create" | "rest_create_here"): TemplateResult {
+    const reason = restBlocked(this._restPrefs(), parent, [...this._rests()], (stat) => this._info(stat));
+    const why = reason === null ? null : this._t(REST_REASON_KEYS[reason]);
+    return html`<button
+        class="rest-create"
+        ?disabled=${why !== null}
+        title=${why ?? nothing}
+        @click=${() => this._openRest(parent)}
+      >
+        ${this._t(label)}
+      </button>
+      ${why !== null ? html`<p class="hint rest-reason">${why}</p>` : nothing}`;
+  }
+
+  /** Open the rest dialog of `parent`; the name defaults to «<parent> untracked». */
+  _openRest(parent: string): void {
+    this._resetSumCheck();
+    this._renameValue = `${this._restParentName(parent)} ${this._t("rest_suffix")}`;
+    this._dialog = { kind: "rest", parent };
+  }
+
+  /**
+   * Create the rest device's helpers right away, then put the device into the
+   * draft below its parent (Home: at the top level) as one step. Undo takes
+   * back the draft; the helpers go at the next save that does not hold them.
+   */
+  async _createRest(dialog: RestDialog): Promise<void> {
+    if (!this.hass) {
+      return;
+    }
+    const name = this._renameValue.trim();
+    const parent = dialog.parent;
+    const session = this._sumSession;
+    this._busy = true;
+    try {
+      const result = await this.hass.callWS<{ entity_id: string; stat_rate: string | null }>({
+        type: `${DOMAIN}/create_rest_device`,
+        parent,
+        name,
+        power_name: this._restPowerName(name),
+      });
+      if (this._dialog?.kind === "rest" && this._sumSession === session) {
+        this._dialog = null;
+      }
+      // The new helper and its record (the panel knows it as a rest device by it).
+      await this._load();
+      const stat = result.entity_id;
+      this._change({
+        type: "add",
+        stat,
+        parent: parent === HOME_ID ? null : parent,
+        ...(result.stat_rate ? { stat_rate: result.stat_rate } : {}),
+        ...kindField("electricity"),
+      });
+      if (this._tab === "electricity") {
+        this._selected = stat;
+      }
+      this._showToast(this._t("rest_created", { name }));
+    } catch (err) {
+      // Nothing was created: the dialog stays with the reason, the name kept.
+      const open = this._dialog;
+      if (open?.kind === "rest" && this._sumSession === session) {
+        this._dialog = { ...open, error: this._errorText(err) };
+      } else {
+        await this._handleError(err);
+      }
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  /** Create the power helper of a rest device that can have one now, and set it in the draft. */
+  async _addRestPower(stat: string): Promise<void> {
+    if (!this.hass) {
+      return;
+    }
+    const name = this._restPowerName(this._name(stat, this.draftOf("electricity")));
+    this._busy = true;
+    try {
+      const result = await this.hass.callWS<{ stat_rate: string }>({ type: `${DOMAIN}/add_rest_power`, stat, name });
+      if (this._dialog?.kind === "actions" && this._dialog.stat === stat) {
+        this._dialog = null;
+      }
+      await this._load();
+      this._change({ type: "set_rate", stat, stat_rate: result.stat_rate, ...kindField("electricity") });
+      this._showToast(this._t("rest_power_added", { name }));
+    } catch (err) {
+      await this._handleError(err);
+    } finally {
+      this._busy = false;
+    }
+  }
+
   /**
    * Create the sum helper(s) right away, then put the new meter into the
    * draft as one step: at the parent, the group's nested groups and every
@@ -2721,6 +2892,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       this._orientation,
       home?.value != null,
       this._solarRows(rows),
+      this._withRest(),
     );
   }
 
@@ -3522,12 +3694,18 @@ export class EnergyFlowMapperPanel extends LitElement {
         return this._renderGroupBlock(block, flows.get(block.id) ?? null);
       case "home": {
         const drop = this._dragHandlers(HOME);
+        const menu = this._restMenu(HOME_ID);
         return html`<div
-          class="block home ${this._dropClass(HOME)}"
+          class="block home ${this._dropClass(HOME)} ${menu ? "has-menu" : ""}"
           style=${style}
+          role=${menu ? "button" : nothing}
+          tabindex=${menu ? "0" : nothing}
+          aria-haspopup=${menu ? "dialog" : nothing}
           @dragover=${drop.over}
           @dragleave=${drop.leave}
           @drop=${drop.drop}
+          @click=${menu?.click ?? nothing}
+          @keydown=${menu?.keydown ?? nothing}
         >
           ${icon("home")}
           <div class="block-text">
@@ -3586,7 +3764,17 @@ export class EnergyFlowMapperPanel extends LitElement {
         return this._renderSolarBlock(block);
       case "untracked": {
         const restText = this._untrackedText(block.stat!, rest.get(block.stat!), devices);
-        return html`<div class="block untracked" style=${style} data-parent=${block.stat!}>
+        const menu = this._restMenu(block.stat!);
+        return html`<div
+          class="block untracked ${menu ? "has-menu" : ""}"
+          style=${style}
+          data-parent=${block.stat!}
+          role=${menu ? "button" : nothing}
+          tabindex=${menu ? "0" : nothing}
+          aria-haspopup=${menu ? "dialog" : nothing}
+          @click=${menu?.click ?? nothing}
+          @keydown=${menu?.keydown ?? nothing}
+        >
           <div class="block-text">
             <span class="node-name">${this._t("untracked")}</span>
             <span class="sub" title=${restText.title ?? nothing}>${restText.text}</span>
@@ -3596,6 +3784,28 @@ export class EnergyFlowMapperPanel extends LitElement {
       default:
         return this._renderDeviceBlock(block, devices);
     }
+  }
+
+  /**
+   * The handlers that open the untracked menu of `parent` (a device or
+   * HOME_ID) by click, Enter or Space; null where there are no rest devices.
+   */
+  private _restMenu(parent: string): { click: () => void; keydown: (e: KeyboardEvent) => void } | null {
+    if (this._tab !== "electricity") {
+      return null;
+    }
+    const open = () => {
+      this._dialog = { kind: "untracked", parent };
+    };
+    return {
+      click: open,
+      keydown: (e: KeyboardEvent) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          open();
+        }
+      },
+    };
   }
 
   /** A placed solar below its device: drag it to move it, click for its actions. */
@@ -3703,8 +3913,10 @@ export class EnergyFlowMapperPanel extends LitElement {
       .filter(Boolean)
       .join(" · ");
     const collapsed = this._collapsed.has(stat);
+    // A rest device moves only with its parent.
+    const rest = this._isRest(stat);
     return html`<div
-      class="block device node ${suggestion ? "suggested" : ""} ${this._findClass(stat)} ${this._selected === stat ? "selected" : ""} ${this._multi.has(stat) ? "multi" : ""} ${this._dropTarget ===
+      class="block device node ${rest ? "rest" : ""} ${suggestion ? "suggested" : ""} ${this._findClass(stat)} ${this._selected === stat ? "selected" : ""} ${this._multi.has(stat) ? "multi" : ""} ${this._dropTarget ===
       stat
         ? "drop"
         : ""} ${hasError ? "has-error" : warned ? "has-warning" : ""} ${this._dragged?.kind !== "solar" &&
@@ -3714,9 +3926,9 @@ export class EnergyFlowMapperPanel extends LitElement {
           ? "can-drop"
           : ""}"
       style=${this._blockStyle(block)}
-      draggable="true"
+      draggable=${rest ? "false" : "true"}
       data-stat=${stat}
-      @dragstart=${(e: DragEvent) => this._startDrag(e, { kind: "device", stat })}
+      @dragstart=${(e: DragEvent) => (rest ? e.preventDefault() : this._startDrag(e, { kind: "device", stat }))}
       @dragend=${this._endDrag}
       @dragover=${handlers.over}
       @dragleave=${handlers.leave}
@@ -3753,9 +3965,11 @@ export class EnergyFlowMapperPanel extends LitElement {
         ? html`<span class="badge" title=${this._badgeTitle(stat, issues)}>!</span>`
         : nothing}
       ${this._renderHintMark(this._hintsFor(stat))}
-      ${this._typeMarks && this._info(stat)?.stat_type
-        ? html`<span class="type-mark" title=${this._typeText(stat) ?? nothing}>${typeIcon(this._info(stat)!.stat_type!)}</span>`
-        : nothing}
+      ${rest
+        ? html`<span class="type-mark rest-mark" title=${this._restMarkText(stat, devices)}>${restIcon()}</span>`
+        : this._typeMarks && this._info(stat)?.stat_type
+          ? html`<span class="type-mark" title=${this._typeText(stat) ?? nothing}>${typeIcon(this._info(stat)!.stat_type!)}</span>`
+          : nothing}
       ${suggestion
         ? html`<span class="suggestion" title=${this._t("suggestion_text", { parent: this._name(suggestion.parent, devices) })}
             >${icon("lightbulb")}</span
@@ -3772,6 +3986,12 @@ export class EnergyFlowMapperPanel extends LitElement {
         ${icon("dots")}
       </button>
     </div>`;
+  }
+
+  /** «Untracked consumption of Kitchen, kept up to date by Energy Flow Mapper». */
+  private _restMarkText(stat: string, devices: Device[]): string {
+    const device = devices.find((d) => d.stat_consumption === stat);
+    return this._t("rest_mark", { parent: this._restParentName(device ? restParent(device) : HOME_ID) });
   }
 
   /** Where a solar source feeds in (a circuit or the house connection), with Remove placement. */
@@ -4879,6 +5099,110 @@ export class EnergyFlowMapperPanel extends LitElement {
   }
 
   /**
+   * The menu of a rest device: show its sensor, add power once the parent and
+   * its other children all have a power sensor, remove it. It has no Move:
+   * it moves with its parent.
+   */
+  private _renderRestActions(stat: string, devices: Device[]): TemplateResult {
+    const name = this._name(stat, devices);
+    const device = devices.find((d) => d.stat_consumption === stat);
+    const power =
+      device !== undefined &&
+      !device.stat_rate &&
+      restCheck(this._restPrefs(), restParent(device), [...this._rests()], (s) => this._info(s)).power !== null;
+    return html`<h2>${name}</h2>
+      <p class="hint">${this._restMarkText(stat, devices)}</p>
+      <div class="dialog-actions column-actions">
+        <button @click=${() => this._openMoreInfo(stat)}>${this._t("hint_show_sensor")}</button>
+        ${power
+          ? html`<button class="rest-add-power" ?disabled=${this._busy} @click=${() => this._addRestPower(stat)}>
+              ${this._t("rest_add_power")}
+            </button>`
+          : nothing}
+        <button
+          class="danger"
+          @click=${() => {
+            this._close();
+            if (this._selected === stat) {
+              this._selected = null;
+            }
+            this._change({ type: "remove", stat, ...kindField("electricity") });
+          }}
+        >
+          ${this._t("remove")}
+        </button>
+        ${this._closeButton()}
+      </div>`;
+  }
+
+  /**
+   * The rest dialog: name, what the device subtracts, whether it gets power,
+   * and Create. The devices it subtracts are checked for daily resets (as the
+   * members of a sum); a disabled Create says why.
+   */
+  private _renderRest(dialog: RestDialog): TemplateResult {
+    const prefs = this._restPrefs();
+    const rests = [...this._rests()];
+    const info = (stat: string) => this._info(stat);
+    const children = restChildren(prefs, dialog.parent, rests);
+    const check = this._sumCheck;
+    const periodic = sumPeriodic(this._sumContext(), check, children);
+    const daily = periodic.map(({ stat }) => stat);
+    const reason = restBlocked(prefs, dialog.parent, rests, info, daily);
+    const inputs = restCheck(prefs, dialog.parent, rests, info, daily);
+    const checking = children.some((stat) => !(stat in check.evidence) && !check.failed.includes(stat));
+    const failed = children.some((stat) => check.failed.includes(stat));
+    const name = this._renameValue.trim();
+    const home = dialog.parent === HOME_ID;
+    const parentName = this._restParentName(dialog.parent);
+    const why = this._busy
+      ? null
+      : !name
+        ? this._t("sum_need_name")
+        : checking && reason === null
+          ? this._t("sum_checking")
+          : null;
+    const disabled = !name || reason !== null || checking || this._busy;
+    return html`<h2>${this._t("rest_title")}</h2>
+      ${this._nameField()}
+      ${children.length
+        ? html`<p class="hint">${this._t(home ? "rest_text_home" : "rest_text", { name, parent: parentName })}</p>
+            <ul class="rest-children">
+              ${children.map((stat) => html`<li data-stat=${stat}>${this._name(stat)}</li>`)}
+            </ul>`
+        : nothing}
+      ${reason === null
+        ? html`<p class="hint rest-power">
+              ${inputs.power !== null
+                ? this._t("rest_power_yes", { helper: this._restPowerName(name) })
+                : this._t(home ? "rest_power_no_home" : "rest_power_no", { parent: parentName })}
+            </p>
+            <p class="hint">${this._t("rest_follows")}</p>`
+        : html`<div class="warning rest-reason">
+            <p>${this._t(REST_REASON_KEYS[reason])}</p>
+            ${periodic.length
+              ? html`<ul>
+                  ${periodic.map(
+                    ({ stat, evidence }) =>
+                      html`<li>${this._t("sum_periodic_member", { name: this._name(stat), evidence })}</li>`,
+                  )}
+                </ul>`
+              : nothing}
+          </div>`}
+      ${failed && reason === null
+        ? html`<p class="hint warning rest-unchecked">${this._t("rest_check_unknown")}</p>`
+        : nothing}
+      ${dialog.error ? html`<p class="warning rest-error">${dialog.error}</p>` : nothing}
+      ${why ? html`<p class="hint rest-why">${why}</p>` : nothing}
+      <div class="dialog-actions">
+        ${this._closeButton()}
+        <button class="primary" ?disabled=${disabled} @click=${() => this._createRest(dialog)}>
+          ${this._busy ? this._t("creating") : this._t("sum_create_button")}
+        </button>
+      </div>`;
+  }
+
+  /**
    * Why a sum with a solar is not built, and the way on: which members are a
    * solar or part of one, which hold one (they can be marked as gross meters),
    * and a setup button for each device of the sum that is no solar holder;
@@ -5119,6 +5443,9 @@ export class EnergyFlowMapperPanel extends LitElement {
     const devices = this.draft;
     switch (dialog.kind) {
       case "actions": {
+        if (this._isRest(dialog.stat)) {
+          return this._renderRestActions(dialog.stat, devices);
+        }
         const name = this._name(dialog.stat, devices);
         return html`<h2>${name}</h2>
           <div class="dialog-actions column-actions">
@@ -5143,6 +5470,7 @@ export class EnergyFlowMapperPanel extends LitElement {
               : html`<button disabled title=${this._t("replace_none")}>${this._t("replace_with")}</button>
                   <p class="hint replace-none">${this._t("replace_none")}</p>`}
             <button @click=${() => this._openSum({ origin: dialog.stat })}>${this._t("sum_create")}</button>
+            ${this._offersRest(dialog.stat) ? this._restEntry(dialog.stat, "rest_create") : nothing}
             ${this._offersSolarSetup(dialog.stat)
               ? html`<button @click=${() => this._openSolarSetup(dialog.stat)}>${this._t("solar_setup")}</button>`
               : nothing}
@@ -5178,7 +5506,7 @@ export class EnergyFlowMapperPanel extends LitElement {
         const name = this._name(dialog.stat, devices);
         const targets: (string | null)[] = [
           ...(canMove(devices, dialog.stat, null) ? [null] : []),
-          ...moveTargets(devices, dialog.stat),
+          ...moveTargets(devices, dialog.stat).filter((target) => !this._isRest(target)),
         ];
         return html`<h2>${this._t("move_title", { name })}</h2>
           ${this._targetList(targets, (parent) => {
@@ -5192,7 +5520,10 @@ export class EnergyFlowMapperPanel extends LitElement {
       case "add": {
         const candidate = this._candidates().find((c) => c.stat === dialog.stat);
         const name = candidate?.name || dialog.stat;
-        const targets: (string | null)[] = [null, ...devices.map((d) => d.stat_consumption)];
+        const targets: (string | null)[] = [
+          null,
+          ...devices.map((d) => d.stat_consumption).filter((stat) => !this._isRest(stat)),
+        ];
         return html`<h2>${this._t("add_title", { name })}</h2>
           ${candidate?.power
             ? html`<p class="hint">
@@ -5584,6 +5915,13 @@ export class EnergyFlowMapperPanel extends LitElement {
       }
       case "sum":
         return this._renderSum(dialog);
+      case "untracked":
+        return html`<h2>${this._t("rest_menu_title", { parent: this._restParentName(dialog.parent) })}</h2>
+          <div class="dialog-actions column-actions">
+            ${this._restEntry(dialog.parent, "rest_create_here")} ${this._closeButton()}
+          </div>`;
+      case "rest":
+        return this._renderRest(dialog);
       case "solar":
         return this._renderSolar(dialog);
       case "solar_pick": {
@@ -6510,6 +6848,24 @@ export class EnergyFlowMapperPanel extends LitElement {
       font-style: italic;
       font-weight: 400;
       color: var(--secondary-text-color);
+    }
+    /* The untracked block and Home open the menu that makes a rest device. */
+    .block.has-menu {
+      cursor: pointer;
+    }
+    .block.untracked.has-menu:hover {
+      border-color: var(--primary-color);
+    }
+    .block.has-menu:focus-visible {
+      outline: 2px solid var(--primary-color);
+      outline-offset: 2px;
+    }
+    /* A rest device is not dragged: it moves with its parent. */
+    .block.device.rest {
+      cursor: pointer;
+    }
+    .block .rest-mark {
+      color: var(--primary-color);
     }
     .block .toggle {
       width: auto;

@@ -49,6 +49,14 @@ export function typeIcon(type: StatType): SVGTemplateResult {
   return svg`<svg class="type-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d=${TYPE_PATHS[type]}></path></svg>`;
 }
 
+// The mark of a rest device: a whole with one slice left over.
+const REST_PATH = "M12 3.5a8.5 8.5 0 1 0 8.5 8.5H12ZM15 3.9A8.5 8.5 0 0 1 20.1 9H15Z";
+
+/** The small line icon of a rest device (untracked consumption as a device). */
+export function restIcon(): SVGTemplateResult {
+  return svg`<svg class="type-icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d=${REST_PATH}></path></svg>`;
+}
+
 export function icon(name: IconName): SVGTemplateResult {
   return svg`<svg class="mdi" viewBox="0 0 24 24" aria-hidden="true"><path d=${PATHS[name]}></path></svg>`;
 }
