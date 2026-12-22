@@ -134,6 +134,7 @@ from .sum_meter import (
     check_sum_members,
 )
 from .transfer import InvalidImportError, build_export, parse_import
+from .untracked_meter import async_add_rest_power, async_create_rest
 
 ATTR_BASE_HASH = "base_hash"
 ATTR_CHANGES = "changes"
@@ -298,6 +299,8 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
     async_register_command(hass, websocket_restore)
     async_register_command(hass, websocket_create_integral)
     async_register_command(hass, websocket_create_sum_meter)
+    async_register_command(hass, websocket_create_rest_device)
+    async_register_command(hass, websocket_add_rest_power)
     async_register_command(hass, websocket_solar_setup_preview)
     async_register_command(hass, websocket_create_solar_setup)
     async_register_command(hass, websocket_daily_check)
@@ -839,6 +842,62 @@ async def websocket_create_sum_meter(
         rate_name=msg.get("rate_name", name + suffix),
     )
     connection.send_result(msg["id"], {"entity_id": entity_id, "stat_rate": stat_rate})
+
+
+@websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/create_rest_device",
+        vol.Required("parent"): str,
+        vol.Required(ATTR_NAME): str,
+        vol.Required("power_name"): str,
+    }
+)
+@require_admin
+@async_response
+async def websocket_create_rest_device(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Create the helpers of a rest device: a device's untracked consumption.
+
+    `parent` is the energy statistic of the device, or "home". Works on the
+    saved electricity settings and creates the helpers at once; the panel then
+    adds the device to its draft. Refused (with one key per reason) when the
+    parent has no rest formula or already has a rest device.
+    """
+    runtime = _runtime(hass)
+    async with runtime.lock:
+        prefs = await energy_access.async_get_prefs(hass)
+        result = await async_create_rest(
+            hass,
+            runtime.helpers,
+            prefs,
+            msg["parent"],
+            msg[ATTR_NAME].strip(),
+            msg["power_name"].strip(),
+        )
+    connection.send_result(msg["id"], result)
+
+
+@websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/add_rest_power",
+        vol.Required("stat"): str,
+        vol.Required(ATTR_NAME): str,
+    }
+)
+@require_admin
+@async_response
+async def websocket_add_rest_power(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Create the power helper of a recorded rest device that has none yet."""
+    runtime = _runtime(hass)
+    async with runtime.lock:
+        prefs = await energy_access.async_get_prefs(hass)
+        stat_rate = await async_add_rest_power(
+            hass, runtime.helpers, prefs, msg["stat"], msg[ATTR_NAME].strip()
+        )
+    connection.send_result(msg["id"], {"stat_rate": stat_rate})
 
 
 @websocket_command(

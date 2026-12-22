@@ -153,6 +153,36 @@
     },
     "group_exists": {
       "message": "Die Gruppe {stat} gibt es schon."
+    },
+    "rest_no_parent": {
+      "message": "Dieses Gerät ist nicht in den gespeicherten Energieeinstellungen, daher gibt es keinen nicht erfassten Verbrauch."
+    },
+    "rest_no_children": {
+      "message": "Unter diesem Gerät ist nichts eingeordnet, daher gibt es keinen nicht erfassten Verbrauch."
+    },
+    "rest_no_home": {
+      "message": "In den Energieeinstellungen gibt es weder einen Hauszähler noch eine Netz- oder Solarquelle, aus der sich der Hausverbrauch berechnen lässt."
+    },
+    "rest_external": {
+      "message": "Eine Eingangsgrösse ist eine externe Statistik, die ein Helfer nicht lesen kann. Der nicht erfasste Verbrauch lässt sich nicht berechnen."
+    },
+    "rest_daily": {
+      "message": "Ein darunterliegendes Gerät setzt seinen Zähler täglich zurück, daher lässt sich der nicht erfasste Verbrauch nicht zuverlässig berechnen."
+    },
+    "rest_exists": {
+      "message": "Dieses Gerät hat bereits ein Restgerät."
+    },
+    "rest_inputs_unavailable": {
+      "message": "Ein beteiligter Zähler hat gerade keinen Wert, das Restgerät kann daher nicht bei 0 starten. Versuche es erneut, wenn alle Zähler Werte melden."
+    },
+    "rest_unknown": {
+      "message": "Dies ist kein von Energy Flow Mapper erstelltes Restgerät in den gespeicherten Energieeinstellungen."
+    },
+    "rest_power_exists": {
+      "message": "Dieses Restgerät hat bereits einen Leistungssensor."
+    },
+    "rest_no_power": {
+      "message": "Das Gerät oder eines der darunterliegenden Geräte hat keinen Leistungssensor, daher lässt sich keine Leistung berechnen."
     }
   },
   "issues": {

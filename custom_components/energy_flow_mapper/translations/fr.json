@@ -153,6 +153,36 @@
     },
     "group_exists": {
       "message": "Le groupe {stat} existe déjà."
+    },
+    "rest_no_parent": {
+      "message": "Cet appareil n'est pas dans les réglages d'énergie enregistrés, il n'a donc pas de consommation non suivie."
+    },
+    "rest_no_children": {
+      "message": "Rien n'est inclus sous cet appareil, il n'y a donc pas de consommation non suivie."
+    },
+    "rest_no_home": {
+      "message": "Les réglages d'énergie n'ont ni compteur de la maison ni source réseau ou solaire pour calculer la consommation de la maison."
+    },
+    "rest_external": {
+      "message": "Une entrée est une statistique externe qu'un assistant ne peut pas lire. La consommation non suivie ne peut pas être calculée."
+    },
+    "rest_daily": {
+      "message": "Un appareil en dessous remet son compteur à zéro chaque jour, la consommation non suivie ne peut donc pas être calculée de façon fiable."
+    },
+    "rest_exists": {
+      "message": "Cet appareil a déjà un appareil de reste."
+    },
+    "rest_inputs_unavailable": {
+      "message": "Un compteur concerné n'a pas de valeur pour le moment, l'appareil de reste ne peut donc pas démarrer à 0. Réessayez lorsque tous les compteurs fournissent une valeur."
+    },
+    "rest_unknown": {
+      "message": "Ce n'est pas un appareil de reste créé par Energy Flow Mapper dans les réglages d'énergie enregistrés."
+    },
+    "rest_power_exists": {
+      "message": "Cet appareil de reste a déjà un capteur de puissance."
+    },
+    "rest_no_power": {
+      "message": "L'appareil ou l'un des appareils en dessous n'a pas de capteur de puissance, la puissance ne peut donc pas être calculée."
     }
   },
   "issues": {
