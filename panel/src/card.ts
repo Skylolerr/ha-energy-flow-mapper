@@ -111,6 +111,8 @@ export interface CardData {
   ha_issues?: HaIssue[];
   /** Where a solar source feeds into a device of the list (solar → device). */
   solar_places?: Record<string, string>;
+  /** The rest devices that count: statistic → parent statistic or "home". */
+  rest_of?: Record<string, string>;
 }
 
 /** Only entities have a history to show; external statistics have none. */

@@ -273,6 +273,25 @@ export interface SolarPreview {
   blocked_entity: string | null;
 }
 
+/** What a recorded rest device is doing (`untracked_meter.rest_status`). */
+export interface RestEntry {
+  /** The parent's statistic, or "home". */
+  parent: string;
+  /** The entity of its power helper, if it has one. */
+  power: string | null;
+  /** `not_counting`, `pending` or why the energy cannot be counted; null = all fine. */
+  problem: string | null;
+}
+
+/**
+ * The recorded rest devices by statistic: those in the settings, and under
+ * `removed_outside` the statistics of those that are not.
+ */
+export interface RestStatus {
+  removed_outside: string[];
+  [stat: string]: RestEntry | string[];
+}
+
 export interface Snapshot {
   prefs: Prefs;
   hash: string;
@@ -296,6 +315,8 @@ export interface Snapshot {
    */
   entity_part_when_distinct?: boolean;
   issues: Issue[];
+  /** The rest devices (untracked consumption as a device); electricity only. */
+  rest?: RestStatus;
   /** Whether Home Assistant knows the home meter (2026.11 and newer). */
   home_supported?: boolean;
   /** Home Assistant's own check of the saved energy settings. */

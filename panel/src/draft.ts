@@ -9,6 +9,7 @@ import type {
   HomeAssistant,
   Issue,
   PowerConfig,
+  Prefs,
   Source,
   StatInfo,
   Tab,
@@ -1090,4 +1091,179 @@ export function solarDrop(
     return null;
   }
   return (counted[target] ?? []).includes(solar) ? "place" : "setup";
+}
+
+// Rest devices, as in hierarchy.py: a rest device carries the untracked
+// consumption of its parent (or of Home), the parent's meter minus its other
+// children. Which devices are rest devices is not in the preferences; the
+// caller passes their statistics as `rests`.
+
+/** The parent of a rest device that belongs to Home. */
+export const HOME_REST = "home";
+
+/** One term of a rest formula: an energy or power statistic and its sign. */
+export type Term = [string, 1 | -1];
+
+/**
+ * The terms of a rest device's formulas, or why one cannot be computed. A list
+ * is null exactly when its reason is set. Reasons: `no_parent`, `no_children`,
+ * `no_home`, `external`, `daily` and (power only) `no_power`.
+ */
+export interface RestInputs {
+  energy: Term[] | null;
+  power: Term[] | null;
+  energyReason: string | null;
+  powerReason: string | null;
+}
+
+type RestPrefs = Pick<Prefs, "energy_sources" | "device_consumption">;
+
+/** The statistic a rest device belongs to, `HOME_REST` without a parent. */
+export function restParent(device: Device): string {
+  return device.included_in_stat || HOME_REST;
+}
+
+// How each source role counts towards the calculated home consumption.
+const HOME_SIGNS: Partial<Record<SourceRole, 1 | -1>> = {
+  import: 1,
+  export: -1,
+  production: 1,
+  discharge: 1,
+  charge: -1,
+  // A battery per direction: charging from grid or solar, discharging into
+  // the home or the grid.
+  from_grid: -1,
+  from_solar: -1,
+  to_home: 1,
+  to_grid: 1,
+};
+
+function homeMeter(sources: Source[]): Source | undefined {
+  return sources.find((s) => s.type === "home" && typeof s.stat_energy_to === "string");
+}
+
+/**
+ * The energy terms of Home: its meter, or the calculated sources. None without
+ * a home meter or a grid import (hierarchy.py's `home_stats` and `_home_terms`).
+ */
+function homeTerms(sources: Source[]): Term[] {
+  const meter = homeMeter(sources);
+  if (meter !== undefined) {
+    return [[meter.stat_energy_to as string, 1]];
+  }
+  const rows = sourceRows(sources).filter((row) => HOME_SIGNS[row.role] !== undefined);
+  return rows.some((row) => row.role === "import") ? rows.map((row) => [row.stat, HOME_SIGNS[row.role]!]) : [];
+}
+
+/** The devices a rest of `parent` is subtracted from, null without the parent. */
+function restChildren(devices: Device[], parent: string, rests: readonly string[]): Device[] | null {
+  const roots = buildTree(devices);
+  const nodes = parent === HOME_REST ? roots : walk(roots).find((n) => n.stat === parent)?.children;
+  return nodes === undefined ? null : nodes.filter((n) => !rests.includes(n.stat)).map((n) => n.device);
+}
+
+/**
+ * The formula terms of the rest device of `parent` (a statistic or
+ * `HOME_REST`). Energy is the parent's meter minus each of its children that is
+ * no rest device; power is the same over the power sensors. Home's meter is the
+ * home meter or the calculated sources. `external` are statistics that are no
+ * recorder-backed energy sensors and `daily` those that reset every day; a
+ * formula over them would be wrong, so there is none.
+ */
+export function restInputs(
+  prefs: RestPrefs,
+  parent: string,
+  rests: readonly string[],
+  { external = [], daily = [] }: { external?: readonly string[]; daily?: readonly string[] } = {},
+): RestInputs {
+  const devices = prefs.device_consumption ?? [];
+  const sources = prefs.energy_sources ?? [];
+  const failed = (reason: string): RestInputs => ({
+    energy: null,
+    power: null,
+    energyReason: reason,
+    powerReason: reason,
+  });
+  const children = restChildren(devices, parent, rests);
+  if (children === null) {
+    return failed("no_parent");
+  }
+  if (children.length === 0) {
+    return failed("no_children");
+  }
+  let energy: Term[];
+  let ownRate: unknown;
+  if (parent === HOME_REST) {
+    energy = homeTerms(sources);
+    if (energy.length === 0) {
+      return failed("no_home");
+    }
+    // Home has power only from the home meter.
+    ownRate = homeMeter(sources)?.stat_rate;
+  } else {
+    energy = [[parent, 1]];
+    ownRate = devices.find((d) => d.stat_consumption === parent)?.stat_rate;
+  }
+  energy.push(...children.map((c): Term => [c.stat_consumption, -1]));
+
+  if (energy.some(([stat]) => external.includes(stat))) {
+    return failed("external");
+  }
+  if (children.some((c) => daily.includes(c.stat_consumption))) {
+    return failed("daily");
+  }
+
+  const power: Term[] = [];
+  const rates: [unknown, 1 | -1][] = [[ownRate, 1], ...children.map((c): [unknown, -1] => [c.stat_rate, -1])];
+  for (const [rate, sign] of rates) {
+    if (typeof rate !== "string" || !rate) {
+      return { energy, power: null, energyReason: null, powerReason: "no_power" };
+    }
+    power.push([rate, sign]);
+  }
+  return { energy, power, energyReason: null, powerReason: null };
+}
+
+/**
+ * The rest devices that have lost their purpose, in device order: the parent is
+ * no electricity device any more (Home never goes) or nothing is left to
+ * subtract from the parent.
+ */
+export function staleRests(prefs: RestPrefs, rests: readonly string[]): string[] {
+  const devices = prefs.device_consumption ?? [];
+  const stale: string[] = [];
+  const seen = new Set<string>();
+  for (const device of devices) {
+    const stat = device.stat_consumption;
+    if (!rests.includes(stat) || seen.has(stat)) {
+      continue;
+    }
+    seen.add(stat);
+    if (!restChildren(devices, restParent(device), rests)?.length) {
+      stale.push(stat);
+    }
+  }
+  return stale;
+}
+
+/**
+ * The rest that counts for each parent (parent → rest): the first in `rests`
+ * order. Later rest devices of the same parent are ignored, so nothing is
+ * counted twice.
+ */
+export function countingRests(prefs: RestPrefs, rests: readonly string[]): Map<string, string> {
+  const parents = new Map<string, string>();
+  for (const device of prefs.device_consumption ?? []) {
+    if (!parents.has(device.stat_consumption)) {
+      parents.set(device.stat_consumption, restParent(device));
+    }
+  }
+  const counting = new Map<string, string>();
+  for (const stat of rests) {
+    const parent = parents.get(stat);
+    if (parent !== undefined && !counting.has(parent)) {
+      counting.set(parent, stat);
+    }
+  }
+  return counting;
 }

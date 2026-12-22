@@ -2,7 +2,7 @@
 // top-down (horizontal, it grows wide) or from left to right (vertical, it
 // grows tall). Pure geometry, no DOM; positions are never stored.
 
-import type { SourceRole, SourceRow, TreeNode } from "./draft";
+import { HOME_REST, type SourceRole, type SourceRow, type TreeNode } from "./draft";
 import { groupBlockId, groupValue, type DisplayNode } from "./groups";
 import type { Group, Orientation } from "./types";
 
@@ -19,7 +19,7 @@ export const MARGIN = 24;
 /** Space between the frame of an expanded group and the blocks inside it. */
 export const FRAME_PAD = 12;
 
-export const HOME_ID = "home";
+export const HOME_ID = HOME_REST;
 
 /** CSS colour of a source edge or block by its role. */
 export const SOURCE_COLORS: Record<string, string> = {
@@ -137,11 +137,12 @@ function items(
   collapsed: Set<string>,
   showUntracked: boolean,
   solarPlaces: Map<string, SourceRow[]>,
+  withRest: Set<string>,
 ): Item[] {
   return nodes.map((node): Item => {
     if (node.type === "group") {
       const id = groupBlockId(node.group.id);
-      const children = collapsed.has(id) ? [] : items(node.children, collapsed, showUntracked, solarPlaces);
+      const children = collapsed.has(id) ? [] : items(node.children, collapsed, showUntracked, solarPlaces, withRest);
       return { id, kind: "group", group: node.group, display: node, children };
     }
     const stat = node.node.stat;
@@ -161,8 +162,9 @@ function items(
         ? solars
         : [
             ...solars,
-            ...items(node.children, collapsed, showUntracked, solarPlaces),
-            ...(showUntracked ? [{ id: untrackedId(stat), kind: "untracked" as const, stat, children: [] }] : []),
+            ...items(node.children, collapsed, showUntracked, solarPlaces, withRest),
+            // A rest device shows the untracked consumption as a device of its own.
+            ...(showUntracked && !withRest.has(stat) ? [{ id: untrackedId(stat), kind: "untracked" as const, stat, children: [] }] : []),
           ];
     return { id: stat, kind: "device", stat, node: node.node, display: node, children };
   });
@@ -196,6 +198,8 @@ function span(item: Item, box: number, space: number): number {
  * adds what no top-level device covers below Home (`untracked` of HOME_ID).
  * `solarPlaces` maps a device to the solar sources placed at it: each is a
  * block below the device with an edge into it.
+ * A parent in `withRest` (HOME_ID for Home) has a rest device that counts its
+ * untracked consumption, so it gets no untracked block.
  */
 export function layout(
   roots: DisplayNode[] | TreeNode[],
@@ -208,6 +212,7 @@ export function layout(
   orientation: Orientation = "horizontal",
   homeUntracked = false,
   solarPlaces: Map<string, SourceRow[]> = new Map(),
+  withRest: Set<string> = new Set(),
 ): Layout {
   const blocks: Block[] = [];
   const edges: Edge[] = [];
@@ -257,8 +262,9 @@ export function layout(
     collapsed,
     showUntracked,
     solarPlaces,
+    withRest,
   );
-  if (showUntracked && homeUntracked) {
+  if (showUntracked && homeUntracked && !withRest.has(HOME_ID)) {
     tree.push({ id: untrackedId(HOME_ID), kind: "untracked", stat: HOME_ID, children: [] });
   }
   const treeAcross = tree.length

@@ -36,8 +36,13 @@ import {
   untrackedMissing,
   homeUntracked,
   walk,
+  countingRests,
+  HOME_REST,
+  restInputs,
+  restParent,
+  staleRests,
 } from "../src/draft";
-import type { Change, ChildPair, Device, HomeAssistant, Source } from "../src/types";
+import type { Change, ChildPair, Device, HomeAssistant, Prefs, Source } from "../src/types";
 
 function device(stat: string, parent?: string, extra: Partial<Device> = {}): Device {
   return {
@@ -1174,5 +1179,209 @@ describe("countedTwice", () => {
     const roots = buildTree([device("sensor.gross"), device("sensor.meter"), device("sensor.returned")]);
     const inputs = { "sensor.gross": ["sensor.meter", "sensor.solar"] };
     expect(counted(roots, inputs)).toEqual([["sensor.meter", "sensor.gross"]]);
+  });
+});
+
+// The cases of the rest section of tests/test_hierarchy.py.
+const HOME_METER: Source = {
+  type: "home",
+  stat_energy_to: "sensor.main_meter",
+  stat_rate: "sensor.main_meter_power",
+  name: "Main panel",
+  future_field: { keep: true },
+};
+
+const SOURCES_FOR_HOME: Source[] = [
+  { type: "grid", stat_energy_from: "sensor.imp", stat_energy_to: "sensor.exp" },
+  { type: "solar", stat_energy_from: "sensor.pv" },
+  { type: "battery", stat_energy_from: "sensor.out", stat_energy_to: "sensor.in" },
+  { type: "gas", stat_energy_from: "sensor.gas" },
+  { type: "water", stat_energy_from: "sensor.water" },
+];
+
+const DIRECTION_BATTERY: Source = {
+  type: "battery",
+  stat_energy_from_grid: "sensor.bat_from_grid",
+  stat_energy_from_solar: "sensor.bat_from_solar",
+  stat_energy_to_home: "sensor.bat_to_home",
+  stat_energy_to_grid: "sensor.bat_to_grid",
+  power_config: {
+    stat_rate_from_grid: "sensor.bat_from_grid_power",
+    stat_rate_to_home: "sensor.bat_to_home_power",
+  },
+  entity_capacity: "sensor.bat_capacity",
+};
+
+function restPrefs(devices: Device[], sources: Source[] = []): Prefs {
+  return { energy_sources: sources, device_consumption: devices, device_consumption_water: [] };
+}
+
+function rate(stat: string, parent?: string, statRate?: string): Device {
+  return device(stat, parent, statRate ? { stat_rate: statRate } : {});
+}
+
+describe("rest devices", () => {
+  it("rest parent", () => {
+    expect(HOME_REST).toBe("home");
+    expect(restParent(device("r"))).toBe(HOME_REST);
+    expect(restParent(device("r", "p"))).toBe("p");
+    expect(restParent({ stat_consumption: "r", included_in_stat: null } as unknown as Device)).toBe(HOME_REST);
+  });
+
+  it("inputs of a device", () => {
+    const data = restPrefs([rate("p", undefined, "p_w"), rate("a", "p", "a_w"), device("b", "p"), device("r", "p")]);
+    const got = restInputs(data, "p", ["r"]);
+    expect(got.energy).toEqual([
+      ["p", 1],
+      ["a", -1],
+      ["b", -1],
+    ]);
+    expect(got.power).toBeNull();
+    expect(got.powerReason).toBe("no_power");
+    expect(got.energyReason).toBeNull();
+  });
+
+  it("inputs with power when all have one", () => {
+    const data = restPrefs([
+      rate("p", undefined, "p_w"),
+      rate("a", "p", "a_w"),
+      rate("b", "p", "b_w"),
+      rate("r", "p", "r_w"),
+    ]);
+    const got = restInputs(data, "p", ["r"]);
+    expect(got.power).toEqual([
+      ["p_w", 1],
+      ["a_w", -1],
+      ["b_w", -1],
+    ]);
+    expect(got.powerReason).toBeNull();
+    // The parent itself needs a power sensor too.
+    delete data.device_consumption[0].stat_rate;
+    expect(restInputs(data, "p", ["r"]).powerReason).toBe("no_power");
+  });
+
+  it("inputs of Home, calculated", () => {
+    const data = restPrefs(
+      [rate("t1", undefined, "t1_w"), device("t2"), device("c", "t1"), device("r")],
+      SOURCES_FOR_HOME,
+    );
+    const got = restInputs(data, HOME_REST, ["r"]);
+    expect(got.energy).toEqual([
+      ["sensor.imp", 1],
+      ["sensor.exp", -1],
+      ["sensor.pv", 1],
+      ["sensor.out", 1],
+      ["sensor.in", -1],
+      ["t1", -1],
+      ["t2", -1],
+    ]);
+    // Without a home meter there is no power for Home.
+    expect(got.power).toBeNull();
+    expect(got.powerReason).toBe("no_power");
+  });
+
+  it("inputs of Home with a battery per direction", () => {
+    const only = restPrefs([device("t"), device("r")], [DIRECTION_BATTERY]);
+    // Without a grid import nothing can be calculated.
+    expect(restInputs(only, HOME_REST, ["r"]).energyReason).toBe("no_home");
+    const data = restPrefs([device("t"), device("r")], [{ type: "grid", stat_energy_from: "g" }, DIRECTION_BATTERY]);
+    expect(restInputs(data, HOME_REST, ["r"]).energy).toEqual([
+      ["g", 1],
+      ["sensor.bat_from_grid", -1],
+      ["sensor.bat_from_solar", -1],
+      ["sensor.bat_to_home", 1],
+      ["sensor.bat_to_grid", 1],
+      ["t", -1],
+    ]);
+  });
+
+  it("inputs of Home with a home meter", () => {
+    const devices = [rate("t1", undefined, "t1_w"), rate("t2", undefined, "t2_w"), device("r")];
+    const got = restInputs(restPrefs(devices, [HOME_METER, ...SOURCES_FOR_HOME]), HOME_REST, ["r"]);
+    expect(got.energy).toEqual([
+      ["sensor.main_meter", 1],
+      ["t1", -1],
+      ["t2", -1],
+    ]);
+    expect(got.power).toEqual([
+      ["sensor.main_meter_power", 1],
+      ["t1_w", -1],
+      ["t2_w", -1],
+    ]);
+    // A home meter without a power sensor gives no power.
+    const { stat_rate: _, ...noRate } = HOME_METER;
+    const bare = restPrefs(devices, [noRate as Source, ...SOURCES_FOR_HOME]);
+    expect(restInputs(bare, HOME_REST, ["r"]).powerReason).toBe("no_power");
+  });
+
+  it("inputs reasons", () => {
+    const data = restPrefs([device("p"), device("a", "p"), device("r", "p")]);
+    expect(restInputs(data, "gone", ["r"]).energyReason).toBe("no_parent");
+    // A water device is no electricity device.
+    const water: Prefs = {
+      ...restPrefs([device("p"), device("r", "p")]),
+      device_consumption_water: [device("w")],
+    };
+    expect(restInputs(water, "w", []).energyReason).toBe("no_parent");
+    const onlyRest = restInputs(water, "p", ["r"]);
+    expect(onlyRest).toEqual({ energy: null, power: null, energyReason: "no_children", powerReason: "no_children" });
+    const external = restInputs(data, "p", ["r"], { external: ["a"] });
+    expect([external.energy, external.energyReason]).toEqual([null, "external"]);
+    expect(restInputs(data, "p", ["r"], { external: ["p"] }).energyReason).toBe("external");
+    expect(restInputs(data, "p", ["r"], { external: ["x"] }).energyReason).toBeNull();
+    const daily = restInputs(data, "p", ["r"], { daily: ["a"] });
+    expect([daily.energy, daily.energyReason]).toEqual([null, "daily"]);
+    // A rest is no child, so a daily rest does not matter.
+    expect(restInputs(data, "p", ["r"], { daily: ["r"] }).energyReason).toBeNull();
+    // External wins over daily.
+    expect(restInputs(data, "p", ["r"], { external: ["p"], daily: ["a"] }).energyReason).toBe("external");
+    // Home: nothing to calculate from.
+    const home = restPrefs([device("t"), device("r")]);
+    expect(restInputs(home, HOME_REST, ["r"]).energyReason).toBe("no_home");
+    expect(restInputs(home, HOME_REST, ["r", "t"]).energyReason).toBe("no_children");
+    const withHome = restPrefs(home.device_consumption, [HOME_METER]);
+    expect(restInputs(withHome, HOME_REST, ["r"], { external: ["sensor.main_meter"] }).energyReason).toBe("external");
+    expect(restInputs(withHome, HOME_REST, ["r"], { daily: ["t"] }).energyReason).toBe("daily");
+  });
+
+  it("stale rests", () => {
+    const devices = [
+      device("p"),
+      device("a", "p"),
+      device("r_p", "p"),
+      device("q"),
+      device("r_q", "q"),
+      device("r_gone", "gone"),
+      device("r_home"),
+    ];
+    const rests = ["r_p", "r_q", "r_gone", "r_home"];
+    // q is left with its rest only, "gone" is no device; Home has p and q.
+    expect(staleRests(restPrefs(devices), rests)).toEqual(["r_q", "r_gone"]);
+    // Home with nothing but rests is stale too.
+    const only = [device("r_home"), device("r2_home")];
+    expect(staleRests(restPrefs(only), ["r_home", "r2_home"])).toEqual(["r_home", "r2_home"]);
+    // Rests that are not (or no longer) in the list are not reported.
+    expect(staleRests(restPrefs(devices), ["missing"])).toEqual([]);
+    expect(staleRests(restPrefs([]), ["r_home"])).toEqual([]);
+  });
+
+  it("counting rests: first wins", () => {
+    const data = restPrefs([
+      device("p"),
+      device("r2", "p"),
+      device("r1", "p"),
+      device("h2"),
+      device("h1"),
+      device("q"),
+      device("r_q", "q"),
+    ]);
+    expect(countingRests(data, ["r1", "r2", "h1", "h2", "r_q", "unknown"])).toEqual(
+      new Map([
+        ["p", "r1"],
+        [HOME_REST, "h1"],
+        ["q", "r_q"],
+      ]),
+    );
+    expect(countingRests(data, [])).toEqual(new Map());
   });
 });

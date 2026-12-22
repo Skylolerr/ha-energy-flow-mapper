@@ -388,3 +388,31 @@ describe("group layout", () => {
     expect(wrapped).toEqual(plain);
   });
 });
+
+describe("layout with rest devices", () => {
+  const tree = () => buildTree([device("server"), device("sonos", "server"), device("tv"), device("box", "tv")]);
+  const build = (withRest?: Set<string>) =>
+    layout(tree(), [], new Map(), new Map(), new Set(), undefined, true, "horizontal", true, new Map(), withRest);
+  const untrackedOf = (result: ReturnType<typeof layout>) =>
+    result.blocks.filter((b) => b.kind === "untracked").map((b) => b.stat);
+
+  it("keeps the untracked blocks without rest devices", () => {
+    expect(untrackedOf(build())).toEqual(["server", "tv", HOME_ID]);
+    expect(build(new Set())).toEqual(build());
+  });
+
+  it("leaves out the untracked block of a parent with a rest device", () => {
+    const result = build(new Set(["server"]));
+    expect(untrackedOf(result)).toEqual(["tv", HOME_ID]);
+    expect(result.edges.filter((e) => e.kind === "untracked").map((e) => e.to)).toEqual([
+      untrackedId("tv"),
+      untrackedId(HOME_ID),
+    ]);
+  });
+
+  it("leaves out the untracked block of Home", () => {
+    const result = build(new Set([HOME_ID]));
+    expect(untrackedOf(result)).toEqual(["server", "tv"]);
+    expect(result.edges.some((e) => e.to === untrackedId(HOME_ID))).toBe(false);
+  });
+});
