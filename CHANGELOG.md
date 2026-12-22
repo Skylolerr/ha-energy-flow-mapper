@@ -11,6 +11,12 @@ and Home Assistant show when they offer the update.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-22
+
+> **Highlight:** untracked consumption as a device – the part of a circuit or of your home
+> that no device measures can become a device of its own in Home Assistant's energy
+> dashboard, with history and automations, kept up to date automatically.
+
 ### ✨ Added
 
 - **Untracked consumption as a device:** what a device or Home does not account for can
@@ -25,6 +31,8 @@ and Home Assistant show when they offer the update.
 - **External statistics in the card:** a device that is an external statistic (for example
   from a utility portal) no longer makes the card fail when Home Assistant's recorder has not
   cached that statistic yet.
+
+*Tested with Home Assistant 2026.10.4, 2026.11.2 and 2026.12.2 · minimum 2026.10.0*
 
 ## [0.13.1] - 2026-12-19
 
