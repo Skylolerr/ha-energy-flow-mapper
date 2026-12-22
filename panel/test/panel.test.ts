@@ -370,9 +370,6 @@ describe("editing", () => {
     node(el, "sensor.server").click();
     await settle(el);
     expect(text(el)).toContain("Untracked by its child devices 50 W · without Sonos");
-    el._view = "list";
-    await settle(el);
-    expect(root(el).querySelector("li.untracked")!.textContent).toContain("50 W · without Sonos");
   });
 });
 
@@ -1290,23 +1287,6 @@ describe("diagram", () => {
     expect(path("home", "sensor.tv").getAttribute("stroke-dasharray")).toBe("4 4");
     expect(path("source:0", "home").getAttribute("stroke")).toContain("grid-consumption");
     expect(path("home", "source:1").getAttribute("stroke")).toContain("grid-return");
-  });
-});
-
-describe("hidden list view", () => {
-  it("still renders the indented tree", async () => {
-    const el = await mount(mockHass());
-    el._view = "list";
-    await settle(el);
-    expect(root(el).querySelector(".viewport")).toBeNull();
-    const server = node(el, "sensor.server");
-    const nested = server.parentElement!.querySelector('ul .node[data-stat="sensor.sonos"]');
-    expect(nested).not.toBeNull();
-    expect(root(el).querySelector("li.untracked")!.textContent).toContain("40 W");
-    expect(text(el)).toContain("Grid import");
-    server.querySelector<HTMLButtonElement>("button.toggle")!.click();
-    await settle(el);
-    expect(root(el).querySelector('.node[data-stat="sensor.sonos"]')).toBeNull();
   });
 });
 
@@ -5063,9 +5043,6 @@ describe("robustness and phone fixes", () => {
     const el = await mount(mock);
     expect(text(el)).toContain("Heat meter");
     expect(text(el)).toContain("heat");
-    el._view = "list";
-    await settle(el);
-    expect(text(el)).toContain("Heat meter");
   });
 
   it("gives the image canvas the size of the picture, footer included", async () => {
@@ -6055,22 +6032,6 @@ describe("hints and solar setup", () => {
       ];
       const el = await mount(placeMock(snap));
       expect(node(el, "sensor.server").querySelector(".hint-mark")).not.toBeNull();
-    });
-
-    it("in the list, dragging the solar tag moves the solar, not the device", async () => {
-      const snap = solarSnapshot();
-      snap.solar_places = { "sensor.solar": "sensor.tv" };
-      snap.solar_counted = { "sensor.server": ["sensor.solar"] };
-      const mock = placeMock(snap);
-      const el = await mount(mock);
-      el._view = "list";
-      await settle(el);
-      const tag = node(el, "sensor.tv").querySelector<HTMLElement>(".solar-tag")!;
-      expect(tag.getAttribute("draggable")).toBe("true");
-      drag(tag, node(el, "sensor.server"));
-      await settle(el);
-      expect(el._changes).toEqual([]);
-      expect(lastCall(mock, "energy_flow_mapper/place_solar")).toMatchObject({ solar: "sensor.solar", stat: "sensor.server" });
     });
 
     it("dragging a solar does not make its own meter's device look dragged", async () => {
@@ -7235,35 +7196,6 @@ describe("safety-net hints and list polish", () => {
     expect(el._issueText({ code: "counted_twice", severity: "warning", stat: "sensor.tv", details: {} })).toBe(
       "Also counted in the meter of another device, but not placed below it",
     );
-  });
-
-  it("shows info marks in the list view, and its source rows open the source dialog", async () => {
-    const mock = mockHass();
-    const snap = snapshot();
-    snap.hints = [
-      { code: "power_available", stat: "sensor.tv", kind: "electricity", data: { entity_id: "sensor.tv_power" } },
-      {
-        code: "power_available",
-        stat: "sensor.import",
-        kind: "electricity",
-        data: { entity_id: "sensor.grid_power", role: "import" },
-      },
-    ];
-    snap.dismissed_hints = [];
-    mock.responses["energy_flow_mapper/get"] = snap;
-    const el = await mount(mock);
-    el._view = "list";
-    await settle(el);
-    expect(node(el, "sensor.tv").querySelector(".hint-mark")).not.toBeNull();
-    expect(node(el, "sensor.server").querySelector(".hint-mark")).toBeNull();
-    const row = root(el).querySelector<HTMLButtonElement>('.sources .source[data-role="import"]')!;
-    // The «i» sits in the role line.
-    expect(row.querySelector(".source-role .hint-mark")).not.toBeNull();
-    expect(root(el).querySelector('.sources .source[data-role="export"] .hint-mark')).toBeNull();
-    row.click();
-    await settle(el);
-    expect(el._dialog).toMatchObject({ kind: "source", role: "import", stat: "sensor.import" });
-    expect(dialogEl(el).textContent).toContain("Its device has a power sensor that is not set");
   });
 
   it("keeps «Replace with …» visible but disabled without free sensors, and says why", async () => {

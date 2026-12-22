@@ -479,7 +479,6 @@ export class EnergyFlowMapperPanel extends LitElement {
     _busy: { state: true },
     _toast: { state: true },
     _renameValue: { state: true },
-    _view: { state: true },
     _zoom: { state: true },
     _period: { state: true },
     _orientation: { state: true },
@@ -534,8 +533,6 @@ export class EnergyFlowMapperPanel extends LitElement {
   declare _busy: boolean;
   declare _toast: string | null;
   declare _renameValue: string;
-  /** "list" is the former indented tree; it is kept but not offered in the UI. */
-  declare _view: "diagram" | "list";
   declare _zoom: Zoom;
   declare _period: Period;
   declare _orientation: Orientation;
@@ -604,7 +601,6 @@ export class EnergyFlowMapperPanel extends LitElement {
     this._busy = false;
     this._toast = null;
     this._renameValue = "";
-    this._view = "diagram";
     this._zoom = { x: 0, y: 0, k: 1 };
     this._period = "now";
     this._orientation = savedOrientation();
@@ -868,7 +864,10 @@ export class EnergyFlowMapperPanel extends LitElement {
    */
   _values(devices: Device[]): Map<string, number | null> {
     if (this._period === "now") {
-      return this._rateMap(devices);
+      const kind = this._deviceKind();
+      return new Map(
+        devices.map((d) => [d.stat_consumption, this.hass ? rateValue(this.hass, d.stat_rate, kind) : null]),
+      );
     }
     const energy = this._energy?.energy ?? {};
     return new Map(devices.map((d) => [d.stat_consumption, energy[d.stat_consumption] ?? null]));
@@ -2100,7 +2099,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (event.dataTransfer) {
       event.dataTransfer.effectAllowed = "move";
     }
-    if (dragged.kind !== "candidate" && !dragged.free && this._view === "diagram") {
+    if (dragged.kind !== "candidate" && !dragged.free) {
       this._setDragImage(event);
     }
     this._dragged = dragged;
@@ -2977,7 +2976,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       this._keepDraft();
     }
     // The first fit waits for a sized viewport; a zoom or search before it wins.
-    if (!this._fitted && this._autoFit && this._snapshot && this._view === "diagram") {
+    if (!this._fitted && this._autoFit && this._snapshot) {
       this._fitted = this.fit();
     }
     this._observeViewport();
@@ -3092,9 +3091,7 @@ export class EnergyFlowMapperPanel extends LitElement {
               ${this._freeCollapsed ? this._renderFreeStrip() : this._renderCandidates(true)}
             </aside>`}
         <main class="column main">
-          ${this._view === "list"
-            ? html`${this._renderSources()} ${this._renderTree()}`
-            : this._renderDiagram()}
+          ${this._renderDiagram()}
         </main>
         ${this.narrow ? nothing : html`<aside class="column details">${this._renderDetails()}</aside>`}
       </div>
@@ -3102,16 +3099,6 @@ export class EnergyFlowMapperPanel extends LitElement {
   }
 
   // --- diagram --------------------------------------------------------------
-
-  /** Power in W, or for water flow in L/min, of each device's rate sensor. */
-  private _rateMap(devices: Device[]): Map<string, number | null> {
-    return new Map(
-      devices.map((d) => [
-        d.stat_consumption,
-        this.hass ? rateValue(this.hass, d.stat_rate, this._deviceKind()) : null,
-      ]),
-    );
-  }
 
   /** The diagram layout of the current draft and tab. */
   diagramLayout() {
@@ -4293,35 +4280,6 @@ export class EnergyFlowMapperPanel extends LitElement {
       </button>`;
   }
 
-  /** The list's mark of the solars placed at a device: a sun with the solar's name, click for its actions. */
-  private _renderSolarTags(stat: string): TemplateResult | typeof nothing {
-    const solars = this._tab === "electricity" ? (solarPlaces(this.draftSources, this.draft, this._places).get(stat) ?? []) : [];
-    return solars.length
-      ? html`${solars.map(
-          (solar) => html`<button
-            class="solar-tag"
-            draggable="true"
-            title=${this._t("solar_block_placed_title")}
-            @dragstart=${(e: DragEvent) => {
-              // The solar moves, not the device row around the tag.
-              e.stopPropagation();
-              this._startDrag(e, { kind: "solar", stat: solar, free: true });
-            }}
-            @dragend=${() => {
-              this._dragged = null;
-              this._dropTarget = null;
-            }}
-            @click=${(e: Event) => {
-              e.stopPropagation();
-              this._dialog = { kind: "solar_place", solar, stat };
-            }}
-          >
-            ${icon("sun")} ${this._solarName(solar)}
-          </button>`,
-        )}`
-      : nothing;
-  }
-
   /** "1 device", "4 devices": all devices in a group, also in the groups inside it. */
   private _devicesText(id: string): string {
     return this._countText(groupDevices(this._groups, id).length);
@@ -4488,158 +4446,6 @@ export class EnergyFlowMapperPanel extends LitElement {
     this._close();
     this._multi = new Set();
     this._change(change);
-  }
-
-  // --- list (hidden, kept for later use) --------------------------------------
-
-  private _renderSources(): TemplateResult {
-    const rows = sourceRows(this.draftSources, this._tab);
-    return html`
-      <section class="card">
-        <div class="card-header">
-          <h2>${this._t("sources")}</h2>
-          <button class="link" @click=${() => navigate("/config/energy")}>
-            ${this._t("open_energy_settings")}
-          </button>
-        </div>
-        <p class="hint">${this._t("sources_hint")}</p>
-        ${rows.length === 0
-          ? html`<p class="empty">${this._t("no_sources")}</p>`
-          : html`<div class="sources">
-              ${rows.map((row) => {
-                const label = this._roleLabel(row.role === "consumption" ? row.type : row.role);
-                // Like a source block of the diagram: it opens the source dialog.
-                return html`<button
-                  class="source"
-                  data-role=${row.role}
-                  @click=${() => (this._dialog = { kind: "source", role: row.role, label, stat: row.stat })}
-                >
-                  <span class="source-role">${label} ${this._renderHintMark(this._hintsFor(row.stat, row.role))}</span>
-                  <span class="source-name">${row.name || this._name(row.stat)}</span>
-                </button>`;
-              })}
-            </div>`}
-      </section>
-    `;
-  }
-
-  private _renderTree(): TemplateResult {
-    const devices = this.draft;
-    const roots = buildTree(devices);
-    const power = this._rateMap(devices);
-    const rest = untracked(roots, power);
-    const home = this._dragHandlers(HOME);
-    return html`
-      <section class="card">
-        <div class="card-header"><h2>${this._t("devices")}</h2></div>
-        <p class="hint">${this._t("devices_hint")}</p>
-        <div
-          class="home ${this._dropTarget === HOME ? "drop" : ""}"
-          @dragover=${home.over}
-          @dragleave=${home.leave}
-          @drop=${home.drop}
-        >
-          ${icon("home")}
-          <span>${this._t("home")}</span>
-          ${this._dragged ? html`<span class="hint">${this._t("home_drop")}</span>` : nothing}
-        </div>
-        ${roots.length === 0
-          ? html`<p class="empty">${this._t("no_devices")}</p>`
-          : html`<ul class="tree" role="tree">
-              ${roots.map((node) => this._renderNode(node, devices, power, rest))}
-            </ul>`}
-      </section>
-    `;
-  }
-
-  private _renderNode(
-    node: TreeNode,
-    devices: Device[],
-    power: Map<string, number | null>,
-    rest: Map<string, number | null>,
-  ): TemplateResult {
-    const name = this._name(node.stat, devices);
-    const issues = this._issuesFor(node.stat);
-    const warned = issues.length > 0 || this._haIssuesFor(node.stat).length > 0;
-    const hasError = issues.some((i) => i.severity === "error") || node.problem !== null;
-    const collapsed = this._collapsed.has(node.stat);
-    const handlers = this._dragHandlers(node.stat);
-    const watts = power.get(node.stat) ?? null;
-    const untrackedWatts = rest.get(node.stat);
-    const restText = untrackedWatts === undefined ? null : this._untrackedText(node.stat, untrackedWatts, devices, power);
-    return html`
-      <li role="treeitem" aria-expanded=${node.children.length ? String(!collapsed) : nothing}>
-        <div
-          class="node ${this._selected === node.stat ? "selected" : ""} ${this._dropTarget === node.stat
-            ? "drop"
-            : ""} ${hasError ? "has-error" : warned ? "has-warning" : ""}"
-          draggable="true"
-          data-stat=${node.stat}
-          @dragstart=${(e: DragEvent) => this._startDrag(e, { kind: "device", stat: node.stat })}
-          @dragend=${() => {
-            this._dragged = null;
-            this._dropTarget = null;
-          }}
-          @dragover=${handlers.over}
-          @dragleave=${handlers.leave}
-          @drop=${handlers.drop}
-          @click=${() => {
-            this._selected = node.stat;
-            if (this.narrow) {
-              this._dialog = { kind: "details" };
-            }
-          }}
-        >
-          ${node.children.length
-            ? html`<button
-                class="icon toggle"
-                aria-label=${name}
-                @click=${(e: Event) => {
-                  e.stopPropagation();
-                  const next = new Set(this._collapsed);
-                  if (collapsed) {
-                    next.delete(node.stat);
-                  } else {
-                    next.add(node.stat);
-                  }
-                  this._collapsed = next;
-                }}
-              >
-                ${collapsed ? "▸" : "▾"}
-              </button>`
-            : html`<span class="toggle"></span>`}
-          <span class="node-name">${name}</span>
-          ${this._renderSolarTags(node.stat)}
-          ${warned || node.problem
-            ? html`<span class="badge" title=${this._badgeTitle(node.stat, issues)}>!</span>`
-            : nothing}
-          ${this._renderHintMark(this._hintsFor(node.stat))}
-          <span class="node-power">${watts === null ? nothing : this._formatValue(watts, node.stat)}</span>
-          <button
-            class="icon"
-            aria-label=${this._t("actions", { name })}
-            @click=${(e: Event) => {
-              e.stopPropagation();
-              this._dialog = { kind: "actions", stat: node.stat };
-            }}
-          >
-            ${icon("dots")}
-          </button>
-        </div>
-        ${node.children.length && !collapsed
-          ? html`<ul role="group">
-              ${node.children.map((child) => this._renderNode(child, devices, power, rest))}
-              ${untrackedWatts !== undefined
-                ? html`<li class="untracked">
-                    <span class="toggle"></span>
-                    <span class="node-name">${this._t("untracked")}</span>
-                    <span class="node-power" title=${restText?.title ?? nothing}>${restText?.text}</span>
-                  </li>`
-                : nothing}
-            </ul>`
-          : nothing}
-      </li>
-    `;
   }
 
   /** The folded free sensors: a strip that opens them again. */
@@ -6657,11 +6463,6 @@ export class EnergyFlowMapperPanel extends LitElement {
     .issues .warning {
       color: var(--warning-color);
     }
-    .sources {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
     .source {
       display: flex;
       flex-direction: column;
@@ -6673,25 +6474,10 @@ export class EnergyFlowMapperPanel extends LitElement {
       font-size: 12px;
       color: var(--secondary-text-color);
     }
-    /* A source row of the list view is a button: it opens the source dialog. */
-    .sources .source {
-      align-items: flex-start;
-      gap: 2px;
-      border: none;
-      font: inherit;
-      color: inherit;
-      text-align: start;
-      cursor: pointer;
-    }
     ul {
       list-style: none;
       margin: 0;
       padding: 0;
-    }
-    .tree ul {
-      padding-left: 20px;
-      border-left: 1px dashed var(--divider-color);
-      margin-left: 12px;
     }
     .home,
     .node,
@@ -7168,8 +6954,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     }
     .block.solar .mdi,
     .solar-block .mdi,
-    .free-strip-solar .mdi,
-    .solar-tag .mdi {
+    .free-strip-solar .mdi {
       color: var(--energy-solar-color, #ff9800);
     }
     .solar-block {
@@ -7208,34 +6993,6 @@ export class EnergyFlowMapperPanel extends LitElement {
     }
     .solar-howto .mdi {
       color: var(--energy-solar-color, #ff9800);
-    }
-    .solar-tag {
-      display: inline-flex;
-      align-items: center;
-      gap: 2px;
-      padding: 0 6px;
-      border: none;
-      border-radius: 10px;
-      background: color-mix(in srgb, var(--energy-solar-color, #ff9800) 14%, transparent);
-      color: var(--primary-text-color);
-      font: inherit;
-      font-size: 12px;
-      cursor: pointer;
-    }
-    .solar-tag .mdi {
-      width: 14px;
-      height: 14px;
-      flex: none;
-    }
-    /* A long solar name gives way to the device's name. */
-    .solar-tag {
-      max-width: 40%;
-      min-width: 0;
-      overflow: hidden;
-      white-space: nowrap;
-      text-overflow: ellipsis;
-      flex: 0 1 auto;
-      cursor: grab;
     }
     .block.untracked {
       border: 2px dashed var(--block-border);
