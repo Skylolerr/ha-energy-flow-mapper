@@ -197,19 +197,6 @@ def returned_sensors(
     ]
 
 
-def returned_sensor(
-    hass: HomeAssistant, meter_entity_id: str, *, exclude: Collection[str] = ()
-) -> tuple[str, bool] | None:
-    """Return (entity ID, disabled) of the returned sensor of a meter's device.
-
-    The first of `returned_sensors`: an enabled sensor before a disabled one.
-    None when the meter has no device or the device has no returned sensor
-    outside `exclude`.
-    """
-    found = returned_sensors(hass, meter_entity_id, exclude=exclude)
-    return found[0] if found else None
-
-
 def _sum_helper(hass: HomeAssistant, stat: str) -> tuple[str, list[str]] | None:
     """Return (config entry ID, members) of a sensor group helper of type sum."""
     if not valid_entity_id(stat):

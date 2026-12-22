@@ -31,7 +31,7 @@ from custom_components.energy_flow_mapper.hints import (
     async_sum_members,
     async_watch,
     counted_solars,
-    returned_sensor,
+    returned_sensors,
     sum_members,
 )
 from custom_components.energy_flow_mapper.solar_setup import (
@@ -63,6 +63,14 @@ class FakeRecorder:
     async def async_add_executor_job(self, func: Any, *args: Any) -> Any:
         """Run the job directly."""
         return func(*args)
+
+
+def _first_returned(
+    hass: HomeAssistant, meter: str, *, exclude: tuple[str, ...] = ()
+) -> tuple[str, bool] | None:
+    """Return the returned sensor a hint names: the first of `returned_sensors`."""
+    found = returned_sensors(hass, meter, exclude=exclude)
+    return found[0] if found else None
 
 
 @pytest.fixture
@@ -690,7 +698,7 @@ async def test_returned_sensor_detection(hass: HomeAssistant) -> None:
         translation_key="energy_returned",
     )
     _entity(hass, "sensor.consumed", device_id, translation_key="energy_consumed")
-    assert returned_sensor(hass, "sensor.meter") is None
+    assert _first_returned(hass, "sensor.meter") is None
     for key in (
         "energy_returned",
         "energy_returned_with_channel_name",
@@ -700,7 +708,7 @@ async def test_returned_sensor_detection(hass: HomeAssistant) -> None:
         other_device = _device(hass, key)
         _entity(hass, f"sensor.{key}_meter", other_device)
         _entity(hass, f"sensor.{key}", other_device, translation_key=key, disabled=True)
-        assert returned_sensor(hass, f"sensor.{key}_meter") == (f"sensor.{key}", True)
+        assert _first_returned(hass, f"sensor.{key}_meter") == (f"sensor.{key}", True)
     _entity(
         hass,
         "sensor.a_back",
@@ -708,12 +716,12 @@ async def test_returned_sensor_detection(hass: HomeAssistant) -> None:
         translation_key="energy_returned",
         disabled=True,
     )
-    assert returned_sensor(hass, "sensor.meter") == ("sensor.a_back", True)
+    assert _first_returned(hass, "sensor.meter") == ("sensor.a_back", True)
     # An enabled sensor comes first, then by entity ID.
     _entity(
         hass, "sensor.z_grid_export", device_id, platform="test", name="Grid Export"
     )
-    assert returned_sensor(hass, "sensor.meter") == ("sensor.z_grid_export", False)
+    assert _first_returned(hass, "sensor.meter") == ("sensor.z_grid_export", False)
 
     # A Shelly entity whose registry entry has no translation key yet.
     other = _device(hass, "em")
@@ -721,14 +729,14 @@ async def test_returned_sensor_detection(hass: HomeAssistant) -> None:
     _entity(
         hass, "sensor.em_back", other, unique_id="aabb-em1data:0-total_act_ret_energy"
     )
-    assert returned_sensor(hass, "sensor.em_energy") == ("sensor.em_back", False)
+    assert _first_returned(hass, "sensor.em_energy") == ("sensor.em_back", False)
     _entity(hass, "sensor.x_named", other, platform="test", name="Energy returned")
-    assert returned_sensor(hass, "sensor.em_energy") == ("sensor.em_back", False)
+    assert _first_returned(hass, "sensor.em_energy") == ("sensor.em_back", False)
 
     # No device, not in the registry.
     _entity(hass, "sensor.loose", None)
-    assert returned_sensor(hass, "sensor.loose") is None
-    assert returned_sensor(hass, "sensor.unknown") is None
+    assert _first_returned(hass, "sensor.loose") is None
+    assert _first_returned(hass, "sensor.unknown") is None
 
 
 async def test_no_returned_hint_when_returned_is_used(
@@ -760,8 +768,8 @@ async def test_no_returned_hint_when_returned_is_used(
     assert await _hints(hass, prefs) == []
     # Nothing left to read.
     assert calls == []
-    assert returned_sensor(hass, plug, exclude={plug_returned}) is None
-    assert returned_sensor(hass, plug) == (plug_returned, False)
+    assert _first_returned(hass, plug, exclude={plug_returned}) is None
+    assert _first_returned(hass, plug) == (plug_returned, False)
 
 
 async def test_returned_hint_any_sensor_qualifies(
@@ -789,7 +797,7 @@ async def test_returned_hint_any_sensor_qualifies(
         ]
     )
     # The enabled sensor still comes first for the solar setup.
-    assert returned_sensor(hass, meter) == (enabled, False)
+    assert _first_returned(hass, meter) == (enabled, False)
     assert await _hints(hass, prefs) == [
         {
             "code": HintCode.RETURNED_ENERGY,

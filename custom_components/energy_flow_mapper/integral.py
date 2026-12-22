@@ -14,7 +14,6 @@ from homeassistant.const import (
     ATTR_UNIT_OF_MEASUREMENT,
     CONF_METHOD,
     CONF_NAME,
-    UnitOfEnergy,
     UnitOfPower,
 )
 from homeassistant.core import HomeAssistant
@@ -53,17 +52,6 @@ def entity_unit(hass: HomeAssistant, entity_id: str) -> str | None:
         return str(unit)
     entry = er.async_get(hass).async_get(entity_id)
     return entry.unit_of_measurement if entry is not None else None
-
-
-def energy_unit(power_unit: str | None) -> str:
-    """Return the unit the integral of a power sensor counts in.
-
-    W gets the prefix k (kWh); a unit that has a prefix already counts in its
-    own (kW gives kWh, not "kkWh" in steps of 1 kWh). Without a unit, W.
-    """
-    if power_unit in (None, UnitOfPower.WATT):
-        return UnitOfEnergy.KILO_WATT_HOUR
-    return f"{power_unit}h"
 
 
 def _options(

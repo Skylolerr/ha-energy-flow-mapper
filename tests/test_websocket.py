@@ -1117,15 +1117,6 @@ async def test_create_water_meter(
     assert response["result"]["kind"] == "electricity"
 
 
-@pytest.mark.parametrize(
-    ("unit", "energy_unit"),
-    [("W", "kWh"), ("kW", "kWh"), ("MW", "MWh"), (None, "kWh")],
-)
-def test_energy_unit_of_an_integral(unit: str | None, energy_unit: str) -> None:
-    """A W sensor gets the prefix k; one that has a prefix counts in its own."""
-    assert integral_module.energy_unit(unit) == energy_unit
-
-
 async def test_integral_of_a_kw_sensor_counts_kwh(
     hass: HomeAssistant, freezer: FrozenDateTimeFactory
 ) -> None:
