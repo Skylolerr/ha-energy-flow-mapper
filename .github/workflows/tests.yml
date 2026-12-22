@@ -38,6 +38,14 @@ jobs:
         run: |
           pip uninstall --yes pytest-homeassistant-custom-component
           pip install --upgrade pytest-homeassistant
+      - name: Use Home Assistant's own versions of its Bluetooth libraries
+        # pip takes the newest habluetooth (homeassistant only asks for >= 4.0),
+        # but Home Assistant pins one in package_constraints.txt, and the test
+        # fixtures patch functions of that version (habluetooth 10 dropped one).
+        run: |
+          constraints="$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
+          pip install --constraint "$constraints" habluetooth bleak bluetooth-auto-recovery
+          pip list | grep -i -E "^(habluetooth|bleak|bluetooth-auto-recovery) "
       - name: Show Home Assistant version
         run: python -c "from homeassistant.const import __version__; print(__version__)"
       - name: Run tests with coverage
