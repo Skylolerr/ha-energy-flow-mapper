@@ -390,7 +390,14 @@ sum meter or a group; its parent no longer shows a separate untracked block.
 parent leaves the settings or has no other device below it any more, the panel removes it
 with the next save and says so in the list of changes. If you removed it on Home
 Assistant's energy page, its helpers stay: the panel shows a hint with *Delete helpers*,
-and nothing else deletes them, not even a later save. *Undo last save* or restoring a backup brings it back with the same entity IDs.
+and nothing else deletes them, not even a later save. The same goes for its power helper
+when you change or clear its power sensor there (*Delete power helper*). *Undo last save*
+or restoring a backup brings it back with the same entity IDs, its power helper too. A
+device you create but never save (the draft discarded) has its helpers deleted by a save
+a day later; until then another browser's draft may still hold it.
+
+You can rename the helpers' entity IDs; put the new IDs into the energy settings on Home
+Assistant's energy page, and the formulas follow.
 
 The sensors are ordinary template helpers under Settings → Helpers. They keep working
 without Energy Flow Mapper, but then nothing updates their formulas any more.

@@ -185,6 +185,7 @@ export type HintCode =
   | "rest_problem"
   | "rest_power_lost"
   | "rest_removed_outside"
+  | "rest_power_unused"
   | "rest_sync_failed";
 
 /**
@@ -196,7 +197,8 @@ export type HintCode =
  * `gross_unknown` {hour, minutes, input?}; at the solar source,
  * `solar_term_short` / `solar_term_high` {role, entity_id, day, term_kwh,
  * source_kwh}. The panel's own: `rest_problem` {problem, parent} and
- * `rest_power_lost` {parent} at a rest device; `rest_removed_outside` {rest} at Home; `rest_sync_failed` {rest} at
+ * `rest_power_lost` {parent} and `rest_power_unused` {power} at a rest device; `rest_removed_outside` {rest} at Home;
+ * `rest_sync_failed` {rest} at
  * the rest device, or at Home when it is not in the draft.
  */
 export interface Hint {
@@ -286,17 +288,24 @@ export interface RestEntry {
   parent: string;
   /** The entity of its power helper, if it has one. */
   power: string | null;
-  /** `not_counting`, `pending` or why the energy cannot be counted; null = all fine. */
+  /** A saved power helper that is no longer the device's power sensor (changed outside; switched off). */
+  power_unused?: boolean;
+  /**
+   * `not_counting`, `pending`, `id_taken` (made again, but another entity has its entity ID) or why the
+   * energy cannot be counted; null = all fine.
+   */
   problem: string | null;
 }
 
 /**
  * The recorded rest devices by statistic: those in the settings, and under
- * `removed_outside` the statistics of those that are not.
+ * `removed_outside` the statistics of those that are not; `unsaved` names
+ * those of them no saved setting has held yet (a draft's: no hint).
  */
 export interface RestStatus {
   removed_outside: string[];
-  [stat: string]: RestEntry | string[];
+  unsaved?: string[];
+  [stat: string]: RestEntry | string[] | undefined;
 }
 
 export interface Snapshot {

@@ -32,7 +32,7 @@ export function restStats(status: RestStatus | undefined, devices: readonly Devi
   if (status === undefined) {
     return [];
   }
-  const saved = Object.keys(status).filter((key) => key !== "removed_outside");
+  const saved = Object.keys(status).filter((key) => key !== "removed_outside" && key !== "unsaved");
   const removed = Array.isArray(status.removed_outside) ? status.removed_outside : [];
   const inDraft = new Set(devices.map((d) => d.stat_consumption));
   return [...saved, ...removed.filter((stat) => inDraft.has(stat) && !saved.includes(stat))];
@@ -125,10 +125,18 @@ export function restOrigin(stat: string, saved: readonly Device[], changes: read
   return own.filter((c) => c.type === "add").at(-1)?.parent ?? null;
 }
 
-/** Whether the rest device `stat` has a power sensor that its formula can no longer calculate. */
+/**
+ * Whether the rest device `stat` has a power sensor that its formula can no
+ * longer calculate. Not for a rest device that lost its purpose
+ * (`staleRests`): it goes as a whole, its power with it.
+ */
 export function restPowerLost(prefs: RestPrefs, stat: string, rests: readonly string[]): boolean {
   const device = (prefs.device_consumption ?? []).find((d) => d.stat_consumption === stat);
-  return !!device?.stat_rate && restInputs(prefs, restParent(device), rests).power === null;
+  return (
+    !!device?.stat_rate &&
+    restInputs(prefs, restParent(device), rests).power === null &&
+    !staleRests(prefs, rests).includes(stat)
+  );
 }
 
 /**

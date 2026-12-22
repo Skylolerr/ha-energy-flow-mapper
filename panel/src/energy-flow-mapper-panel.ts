@@ -2594,20 +2594,25 @@ export class EnergyFlowMapperPanel extends LitElement {
     }
   }
 
-  /** Delete the helpers of a rest device that was removed outside the panel. */
-  async _deleteRestHelpers(stat: string): Promise<void> {
+  /**
+   * Delete the helpers of a rest device that was removed outside the panel,
+   * or (`power`) only the power helper its device no longer uses.
+   */
+  async _deleteRestHelpers(stat: string, power = false): Promise<void> {
     if (!this.hass) {
       return;
     }
     const name = this._name(stat);
     this._busy = true;
     try {
-      await this.hass.callWS({ type: `${DOMAIN}/delete_rest_helpers`, stat });
+      await this.hass.callWS({ type: `${DOMAIN}/delete_rest_helpers`, stat, ...(power ? { power: true } : {}) });
       if (this._dialog?.kind === "untracked") {
         this._dialog = null;
       }
-      this._restFailed = this._restFailed.filter((s) => s !== stat);
-      this._showToast(this._t("rest_helpers_deleted", { name }));
+      if (!power) {
+        this._restFailed = this._restFailed.filter((s) => s !== stat);
+      }
+      this._showToast(this._t(power ? "rest_power_helper_deleted" : "rest_helpers_deleted", { name }));
       await this._load();
     } catch (err) {
       await this._handleError(err);
@@ -2633,10 +2638,12 @@ export class EnergyFlowMapperPanel extends LitElement {
 
   /**
    * The panel's hints of rest devices at a block: a rest device's problem
-   * (saved settings) or a power it can no longer calculate, at Home each rest
-   * device removed outside the panel that the draft does not add again (R7),
-   * and a failed update at its rest device, or at Home when the draft has no
-   * such device.
+   * (saved settings), a power it can no longer calculate or a power helper
+   * that is no longer its power sensor (unless the draft makes it that
+   * again), at Home each rest device removed outside the panel that the draft
+   * does not add again and that a saved setting held (R7; never saved, it
+   * may be another draft's), and a failed update at its rest device, or at
+   * Home when the draft has no such device.
    */
   private _restHints(stat: string): Hint[] {
     if (this._tab !== "electricity") {
@@ -2646,16 +2653,25 @@ export class EnergyFlowMapperPanel extends LitElement {
     const present = new Set(this.draftOf("electricity").map((d) => d.stat_consumption));
     const hint = (code: string, data: Record<string, unknown>): Hint => ({ code, stat, kind: "electricity", data });
     const hints: Hint[] = [];
-    const entry = stat !== "removed_outside" ? status?.[stat] : undefined;
+    const entry = stat !== "removed_outside" && stat !== "unsaved" ? status?.[stat] : undefined;
     if (entry !== undefined && !Array.isArray(entry) && entry.problem && present.has(stat)) {
       hints.push(hint("rest_problem", { problem: entry.problem, parent: entry.parent }));
     }
     if (entry !== undefined && !Array.isArray(entry) && present.has(stat) && this._restPowerLost(stat)) {
       hints.push(hint("rest_power_lost", { parent: entry.parent }));
     }
+    const rate = this.draftOf("electricity").find((d) => d.stat_consumption === stat)?.stat_rate;
+    if (entry !== undefined && !Array.isArray(entry) && entry.power_unused && entry.power && rate !== entry.power) {
+      hints.push(hint("rest_power_unused", { power: entry.power }));
+    }
     if (stat === HOME_ID) {
       const removed = Array.isArray(status?.removed_outside) ? status.removed_outside : [];
-      hints.push(...removed.filter((rest) => !present.has(rest)).map((rest) => hint("rest_removed_outside", { rest })));
+      const unsaved = Array.isArray(status?.unsaved) ? status.unsaved : [];
+      hints.push(
+        ...removed
+          .filter((rest) => !present.has(rest) && !unsaved.includes(rest))
+          .map((rest) => hint("rest_removed_outside", { rest })),
+      );
     }
     for (const rest of this._restFailed) {
       if ((present.has(rest) ? rest : HOME_ID) === stat) {
@@ -4735,6 +4751,14 @@ export class EnergyFlowMapperPanel extends LitElement {
           @click=${() => void this._deleteRestHelpers(String(hint.data.rest))}
         >
           ${this._t("rest_delete_helpers")}
+        </button>`;
+      case "rest_power_unused":
+        return html`<button
+          class="primary"
+          ?disabled=${this._busy}
+          @click=${() => void this._deleteRestHelpers(hint.stat, true)}
+        >
+          ${this._t("rest_delete_power_helper")}
         </button>`;
       case "rest_sync_failed":
         return html`<button class="primary" ?disabled=${this._busy} @click=${() => void this._retryRestSync()}>

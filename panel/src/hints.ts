@@ -71,6 +71,7 @@ const PANEL_HINTS = new Set([
   "rest_problem",
   "rest_power_lost",
   "rest_removed_outside",
+  "rest_power_unused",
   "rest_sync_failed",
 ]);
 
@@ -83,6 +84,7 @@ const REST_PROBLEM_KEYS: Record<string, StringKey> = {
   no_home: "rest_problem_no_home",
   external: "rest_problem_external",
   daily: "rest_problem_daily",
+  id_taken: "rest_problem_id_taken",
 };
 
 /**
@@ -167,6 +169,8 @@ export function hintText(hint: Hint, names: HintNames): string {
         : t("rest_problem_power", { name: names.name(hint.stat), parent: names.name(String(data.parent ?? "")) });
     case "rest_removed_outside":
       return t("rest_removed_outside", { name: names.name(String(data.rest)) });
+    case "rest_power_unused":
+      return t("rest_power_unused", { name: names.name(hint.stat), power: names.sensorName(String(data.power)) });
     case "rest_sync_failed":
       return t("rest_sync_failed", { name: names.name(String(data.rest)) });
     case "solar_elsewhere":

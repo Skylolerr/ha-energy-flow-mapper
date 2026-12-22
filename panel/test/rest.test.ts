@@ -32,6 +32,9 @@ describe("restStats", () => {
     };
     expect(restStats(status, devices)).toEqual(["sensor.a", "sensor.kitchen_rest"]);
     expect(restStats(undefined, devices)).toEqual([]);
+    // Never saved ones are listed apart; they are rests of a draft, no statistic.
+    const unsaved = { removed_outside: ["sensor.kitchen_rest"], unsaved: ["sensor.kitchen_rest"] };
+    expect(restStats(unsaved, devices)).toEqual(["sensor.kitchen_rest"]);
     // An older backend without the list.
     expect(restStats({ "sensor.a": { parent: "home", power: null, problem: null } } as never, devices)).toEqual([
       "sensor.a",
@@ -163,5 +166,20 @@ describe("restOrigin and restAuto", () => {
     // Without a power sensor there is nothing to drop.
     expect(restPowerLost(prefs, "sensor.kitchen_rest", rests)).toBe(false);
     expect(restPowerLost(prefs, "sensor.unknown", rests)).toBe(false);
+  });
+
+  it("does not count the power of a rest that lost its purpose as lost", () => {
+    // The oven is gone: the rest is stale and goes as a whole, its power with it.
+    const stale = {
+      energy_sources: prefs.energy_sources,
+      device_consumption: [
+        devices[0],
+        { stat_consumption: "sensor.kitchen_rest", stat_rate: "sensor.kitchen_rest_power", included_in_stat: "sensor.kitchen" },
+      ],
+    };
+    expect(restPowerLost(stale, "sensor.kitchen_rest", rests)).toBe(false);
+    // Its parent gone too.
+    const orphan = { ...stale, device_consumption: [stale.device_consumption[1]] };
+    expect(restPowerLost(orphan, "sensor.kitchen_rest", rests)).toBe(false);
   });
 });

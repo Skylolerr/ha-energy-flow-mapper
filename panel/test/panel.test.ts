@@ -7959,6 +7959,15 @@ describe("rest devices", () => {
     expect(el2._hintsFor("home")).toEqual([]);
     expect(node(el2, OLD).querySelector(".rest-mark")).not.toBeNull();
 
+    // Never saved (another browser's draft may hold it): no hint either.
+    localStorage.clear();
+    const other = mockHass();
+    const otherSnap = removedOutside();
+    otherSnap.rest = { removed_outside: [OLD], unsaved: [OLD] };
+    other.responses["energy_flow_mapper/get"] = otherSnap;
+    const elOther = await mount(other);
+    expect(elOther._hintsFor("home")).toEqual([]);
+
     // Refused: the reason is shown, the hint stays.
     localStorage.clear();
     const refused = mockHass();
@@ -7992,6 +8001,7 @@ describe("rest devices", () => {
       ["no_home", "home consumption is not known"],
       ["external", "external statistic"],
       ["daily", "resets its counter every day"],
+      ["id_taken", "another entity has its entity ID now"],
     ]) {
       snap.rest![REST] = { parent: "sensor.server", power: null, problem };
       el._snapshot = structuredClone(snap);
@@ -8104,5 +8114,55 @@ describe("rest devices", () => {
     localStorage.clear();
     const fine = await mount(savedRest("sensor.server_untracked_power"));
     expect(fine._hintsFor(REST).filter((h) => h.code === "rest_power_lost")).toEqual([]);
+  });
+
+  it("gives no power hint for a rest device that lost its purpose", async () => {
+    // Changed outside the panel: the Sonos left, the rest has nothing to count; it goes as a whole.
+    localStorage.clear();
+    const mock = savedRest("sensor.server_untracked_power");
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    snap.prefs.device_consumption = snap.prefs.device_consumption.filter((d) => d.stat_consumption !== "sensor.sonos");
+    snap.rest![REST] = { parent: "sensor.server", power: "sensor.server_untracked_power", problem: "no_children" };
+    const el = await mount(mock);
+    expect(el._hintsFor(REST).map((h) => h.code)).toEqual(["rest_problem"]);
+  });
+
+  it("hints at a power helper that is no longer the power sensor and deletes it", async () => {
+    // `stat_rate` cleared on Home Assistant's energy page: the helper is switched off.
+    localStorage.clear();
+    const POWER = "sensor.server_untracked_power";
+    const mock = savedRest();
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    snap.stats[POWER] = info(POWER, "Server untracked power", { stat_type: "template", created_helper: true });
+    snap.rest![REST] = { parent: "sensor.server", power: POWER, power_unused: true, problem: null };
+    mock.responses["energy_flow_mapper/delete_rest_helpers"] = () => {
+      const fixed = structuredClone(snap);
+      fixed.rest![REST] = { parent: "sensor.server", power: null, power_unused: false, problem: null };
+      mock.responses["energy_flow_mapper/get"] = fixed;
+      return null;
+    };
+    const el = await mount(mock);
+    const unused = () => el._hintsFor(REST).filter((h) => h.code === "rest_power_unused");
+    expect(unused()).toHaveLength(1);
+    expect(el._hintText(unused()[0])).toBe(
+      "“Server untracked power” is no longer the power sensor of “Server untracked”, so it counts nothing. Set it as its power sensor again, or delete the helper?",
+    );
+    // The draft makes it the power sensor again: no hint.
+    el._change({ type: "set_rate", stat: REST, stat_rate: POWER });
+    await settle(el);
+    expect(unused()).toEqual([]);
+    el._undoChange();
+    await settle(el);
+    node(el, REST).click();
+    await settle(el);
+    buttonWith(el, "Delete power helper").click();
+    await settle(el);
+    expect(lastCall(mock, "energy_flow_mapper/delete_rest_helpers")).toEqual({
+      type: "energy_flow_mapper/delete_rest_helpers",
+      stat: REST,
+      power: true,
+    });
+    expect(text(el)).toContain("The power helper of “Server untracked” is deleted.");
+    expect(unused()).toEqual([]);
   });
 });
