@@ -1088,6 +1088,59 @@ async def test_ws_sum_solar_through_a_variable_with_a_minus_is_a_holder(
     _refused(await _sum(hass, hass_ws_client, members), "sensor.unclear")
 
 
+def test_solar_holds_computed_solar_leaves_every_sensor_of_the_settings(
+    hass: HomeAssistant,
+) -> None:
+    """A computed solar power leaves out the settings' power sensors it adds.
+
+    Those of a grid's `power_config` and of the devices count as the
+    settings' own sensors, like the meters; a sensor outside the settings it
+    adds is part of the solar.
+    """
+    for power in (
+        "sensor.house_power",
+        "sensor.grid_power",
+        "sensor.tv_power",
+        "sensor.heat_pump_power",
+    ):
+        _meter(hass, power, device_class="power", unit="W", state_class="measurement")
+    _template(
+        hass,
+        "sensor.solar_calc_power",
+        "{{ states('sensor.house_power') | float"
+        " + states('sensor.grid_power') | float"
+        " + states('sensor.tv_power') | float"
+        " - states('sensor.heat_pump_power') | float }}",
+    )
+    prefs = {
+        "energy_sources": [
+            {
+                "type": "solar",
+                "stat_energy_from": "sensor.solar_energy",
+                "stat_rate": "sensor.solar_calc_power",
+            },
+            {
+                "type": "grid",
+                "stat_energy_from": "sensor.grid_import",
+                "stat_cost": "sensor.grid_cost",
+                "power_config": {"stat_rate_inverted": "sensor.grid_power"},
+            },
+        ],
+        "device_consumption": [
+            {"stat_consumption": "sensor.tv", "stat_rate": "sensor.tv_power"}
+        ],
+        "device_consumption_water": [],
+    }
+    holds = sum_module.SolarHolds(hass, prefs)
+    assert holds.sources == {
+        "sensor.solar_energy": {
+            "sensor.solar_energy",
+            "sensor.solar_calc_power",
+            "sensor.house_power",
+        }
+    }
+
+
 SOLAR_COPY_OF_A_DEVICE = {
     **ENERGY_PREFS,
     "energy_sources": [

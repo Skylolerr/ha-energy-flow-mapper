@@ -2708,6 +2708,104 @@ async def test_restore_brings_back_groups(
     assert response["result"] == {"hash": result["hash"], "backup_id": None}
 
 
+async def test_backup_keeps_the_groups_only_when_they_change(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+    hass_storage: dict[str, Any],
+) -> None:
+    """A save backs up the groups only when it changes them; no change, no backup."""
+    renamed = await save_changes(
+        hass_ws_client,
+        hass,
+        [{"type": "rename", "stat": "sensor.garage_energy", "name": "Garage"}],
+    )
+    grouped = await save_changes(hass_ws_client, hass, [KITCHEN_GROUP])
+    stored = {b["id"]: b for b in hass_storage[STORAGE_KEY]["data"]["backups"]}
+    assert "groups" not in stored[renamed["backup_id"]]
+    assert stored[grouped["backup_id"]]["groups"]["electricity"] == []
+    assert stored[grouped["backup_id"]]["data"] == {}
+    # A draft that changes nothing writes nothing.
+    count = len(loaded_entry.runtime_data.backups.entries())
+    unchanged = await save_changes(hass_ws_client, hass, [])
+    assert unchanged == {"hash": grouped["hash"], "backup_id": None}
+    assert len(loaded_entry.runtime_data.backups.entries()) == count
+
+
+async def test_restore_with_the_current_groups_writes_the_settings_only(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+    hass_storage: dict[str, Any],
+) -> None:
+    """A backup whose groups are the current ones restores the settings only."""
+    both = await save_changes(
+        hass_ws_client,
+        hass,
+        [
+            {"type": "rename", "stat": "sensor.garage_energy", "name": "Garage"},
+            KITCHEN_GROUP,
+        ],
+    )
+    dissolved = await save_changes(
+        hass_ws_client, hass, [{"type": "dissolve_group", "id": "g1"}]
+    )
+    assert loaded_entry.runtime_data.groups.groups()["electricity"] == []
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/restore",
+        backup_id=both["backup_id"],
+        base_hash=dissolved["hash"],
+    )
+    assert response["success"], response
+    result = response["result"]
+    prefs = await energy_access.async_get_prefs(hass)
+    assert device_list(prefs)["sensor.garage_energy"].get("name") != "Garage"
+    assert loaded_entry.runtime_data.groups.groups()["electricity"] == []
+    stored = {b["id"]: b for b in hass_storage[STORAGE_KEY]["data"]["backups"]}
+    assert "groups" not in stored[result["backup_id"]]
+    assert list(stored[result["backup_id"]]["data"]) == ["device_consumption"]
+    assert result["hash"] == await current_hash(hass_ws_client, hass)
+
+
+async def test_restore_of_groups_of_removed_devices_changes_nothing(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """Groups that clean away to the current ones are no change: no write, no backup."""
+    await save_changes(hass_ws_client, hass, [KITCHEN_GROUP])
+    dissolved = await save_changes(
+        hass_ws_client, hass, [{"type": "dissolve_group", "id": "g1"}]
+    )
+    # The group's only device leaves the settings outside the mapper.
+    prefs = await energy_access.async_get_prefs(hass)
+    await energy_access.async_write(
+        hass,
+        {
+            "device_consumption": [
+                device
+                for device in prefs["device_consumption"]
+                if device["stat_consumption"] != "sensor.kitchen_energy"
+            ]
+        },
+    )
+    base_hash = await current_hash(hass_ws_client, hass)
+    count = len(loaded_entry.runtime_data.backups.entries())
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/restore",
+        backup_id=dissolved["backup_id"],
+        base_hash=base_hash,
+    )
+    assert response["success"], response
+    assert response["result"] == {"hash": base_hash, "backup_id": None}
+    assert len(loaded_entry.runtime_data.backups.entries()) == count
+    assert loaded_entry.runtime_data.groups.groups()["electricity"] == []
+
+
 async def test_restore_old_backup_leaves_groups(
     hass: HomeAssistant,
     hass_ws_client: WebSocketGenerator,

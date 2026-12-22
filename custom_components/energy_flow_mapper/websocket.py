@@ -578,37 +578,43 @@ async def websocket_validate(
     )
 
 
+def _send_unchanged(connection: ActiveConnection, msg: dict[str, Any]) -> None:
+    """Answer a write that changes nothing: the same hash and no backup."""
+    connection.send_result(
+        msg["id"], {"hash": msg[ATTR_BASE_HASH], ATTR_BACKUP_ID: None}
+    )
+
+
 async def _async_write_with_backup(
     connection: ActiveConnection,
-    runtime: EnergyFlowMapperData,
-    before: tuple[Prefs, Groups],
-    after: tuple[dict[str, list[Any]], Groups | None],
+    old: Prefs,
+    update: dict[str, list[Any]],
+    *,
+    new_groups: Groups | None,
     summary: dict[str, int],
 ) -> dict[str, Any]:
     """Back up the old content of what changes, then write it.
 
-    `before` are the current preferences and groups, `after` the changed lists
-    of the energy settings and the groups to store (equal to the old ones when
-    they stay as they are). The
+    `old` are the current preferences, `update` the changed lists of the
+    energy settings and `new_groups` the groups to store, or None when the
+    stored groups stay as they are (then the backup holds no groups). The
     lists are checked before the backup is stored. Storing the backup waits for
     the disk, so the preferences are compared with `old` again right before the
     write; a change made elsewhere meanwhile is a conflict. Once the write has
     started, the backup is kept even if it fails, because Home Assistant may
     already use the new settings. The groups are stored last, so a write that
     Home Assistant refuses leaves them as they were. The result's hash covers
-    the preferences and the stored groups as they are afterwards. `after`'s groups
-    are None when the stored groups stay as they are.
+    the preferences and the stored groups as they are afterwards. The caller
+    holds the runtime's lock.
     """
-    old, _ = before
-    update, new_groups = after
+    runtime = _runtime(connection.hass)
     energy_access.validate(update)
-    groups_changed = new_groups is not None
     backup_id = await runtime.backups.async_add(
         {key: old[key] for key in update},
         connection.user.id,
         connection.user.name,
         summary,
-        runtime.groups.groups() if groups_changed else None,
+        runtime.groups.groups() if new_groups is not None else None,
     )
     if update:
         try:
@@ -647,23 +653,18 @@ async def websocket_save(
         _refuse_errors(new_errors(_issues(hass, prefs), _issues(hass, new)))
         keys = _changed_keys(prefs, new)
         if not keys and new_groups == groups:
-            connection.send_result(
-                msg["id"], {"hash": msg[ATTR_BASE_HASH], ATTR_BACKUP_ID: None}
-            )
+            _send_unchanged(connection, msg)
             return
         result = await _async_write_with_backup(
             connection,
-            runtime,
-            (prefs, groups),
-            (
-                {key: new[key] for key in keys},
-                # Also when only the stored groups differ, so groups of devices
-                # removed outside the mapper do not come back with the device.
-                new_groups
-                if new_groups != groups or new_groups != runtime.groups.groups()
-                else None,
-            ),
-            summarize([*diff(prefs, new), *diff_groups(groups, new_groups)]),
+            prefs,
+            {key: new[key] for key in keys},
+            # Also when only the stored groups differ, so groups of devices
+            # removed outside the mapper do not come back with the device.
+            new_groups=new_groups
+            if new_groups != groups or new_groups != runtime.groups.groups()
+            else None,
+            summary=summarize([*diff(prefs, new), *diff_groups(groups, new_groups)]),
         )
     connection.send_result(msg["id"], result)
 
@@ -723,26 +724,18 @@ async def websocket_restore(
         # Groups are restored as stored; a backup from before groups existed
         # (or one that did not touch them) leaves the groups alone, and one
         # from before gas groups (0.11) leaves the gas groups alone.
+        stored = runtime.groups.groups()
         restored = backup.get("groups")
-        if restored is not None:
-            restored = runtime.groups.groups() | restored
-        new_groups = groups
-        groups_changed = restored is not None and restored != runtime.groups.groups()
-        if restored is not None and groups_changed:
-            new_groups = restored
+        new_groups = stored | restored if restored is not None else None
+        if new_groups == stored:
+            new_groups = None
         if not update and (
-            not groups_changed or clean_groups(new_groups, prefs) == groups
+            new_groups is None or clean_groups(new_groups, prefs) == groups
         ):
-            connection.send_result(
-                msg["id"], {"hash": msg[ATTR_BASE_HASH], ATTR_BACKUP_ID: None}
-            )
+            _send_unchanged(connection, msg)
             return
         result = await _async_write_with_backup(
-            connection,
-            runtime,
-            (prefs, groups),
-            (update, new_groups if groups_changed else None),
-            {"restored": 1},
+            connection, prefs, update, new_groups=new_groups, summary={"restored": 1}
         )
     connection.send_result(msg["id"], result)
 
@@ -1504,16 +1497,14 @@ async def websocket_import(
         groups_changed = _imported_groups_change(runtime, new, imported_groups)
         _refuse_errors(new_errors(_issues(hass, prefs), _issues(hass, new)))
         if not update and not groups_changed:
-            connection.send_result(
-                msg["id"], {"hash": msg[ATTR_BASE_HASH], ATTR_BACKUP_ID: None}
-            )
+            _send_unchanged(connection, msg)
             return
         result = await _async_write_with_backup(
             connection,
-            runtime,
-            (prefs, groups),
-            (update, imported_groups if groups_changed else None),
-            {"imported": 1},
+            prefs,
+            update,
+            new_groups=imported_groups if groups_changed else None,
+            summary={"imported": 1},
         )
     connection.send_result(msg["id"], result)
 

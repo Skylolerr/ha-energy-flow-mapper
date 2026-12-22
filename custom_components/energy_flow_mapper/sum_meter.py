@@ -22,12 +22,9 @@ from ._flow import async_run_helper_flow
 from .const import DOMAIN
 from .created_helpers import CreatedHelpers
 from .hierarchy import (
-    DEVICE_KEYS,
     KEY_SOURCES,
-    RATE,
-    SOURCE_STAT_KEYS,
-    STAT,
     DeviceKind,
+    used_stats,
 )
 from .meter_inputs import (
     MAX_DEPTH,
@@ -130,28 +127,6 @@ def _counted(inputs: MeterInputs) -> set[str]:
     return set(inputs["entities"])
 
 
-def _settings_stats(prefs: Mapping[str, Any]) -> set[str]:
-    """Return the statistics and sensors of the sources and devices."""
-    found: set[str] = set()
-    for source in prefs.get(KEY_SOURCES, []):
-        found |= {
-            value
-            for key in (*SOURCE_STAT_KEYS, "stat_rate")
-            if isinstance(value := source.get(key), str)
-        }
-        config = source.get("power_config")
-        if isinstance(config, Mapping):
-            found |= {value for value in config.values() if isinstance(value, str)}
-    for key in DEVICE_KEYS.values():
-        for device in prefs.get(key, []):
-            found |= {
-                value
-                for field in (STAT, RATE)
-                if isinstance(value := device.get(field), str)
-            }
-    return found
-
-
 class SolarHolds:
     """Which meters are a solar, or hold one, for a sum (saved settings).
 
@@ -195,7 +170,8 @@ class SolarHolds:
         # What the solar counts (not what it subtracts). A solar computed by
         # subtracting (house - grid import + grid export) does not make the
         # meters of the settings solar; a copy or a sum of meters does.
-        others = _settings_stats(prefs) - own
+        # Cost statistics are in it as well; they are no energy or power sensor.
+        others = used_stats(prefs) - own
         self.sources: dict[str, set[str]] = {}
         for source, stats in solars.items():
             made_of: set[str] = set()
