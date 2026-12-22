@@ -106,6 +106,26 @@ async def test_write_notifies_listeners(hass: HomeAssistant) -> None:
     assert calls == [True]
 
 
+async def test_listen_updates(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listener hears every write; a manager without listeners is left alone."""
+    calls: list[bool] = []
+
+    async def listener() -> None:
+        calls.append(True)
+
+    await energy_access.async_listen_updates(hass, listener)
+    await energy_access.async_write(hass, {"device_consumption": []})
+    assert calls == [True]
+
+    async def fake_manager(hass: HomeAssistant) -> object:
+        return object()
+
+    monkeypatch.setattr(energy_access.energy_data, "async_get_manager", fake_manager)
+    await energy_access.async_listen_updates(hass, listener)
+
+
 async def test_supported(hass: HomeAssistant) -> None:
     """The installed Home Assistant release has the expected API."""
     assert await energy_access.async_is_supported(hass)

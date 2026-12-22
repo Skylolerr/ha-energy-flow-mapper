@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
 from typing import Any
 
@@ -94,6 +94,21 @@ async def async_get_prefs(hass: HomeAssistant) -> dict[str, Any]:
     An energy dashboard that was never set up counts as empty configuration.
     """
     return _prefs(await energy_data.async_get_manager(hass))
+
+
+async def async_listen_updates(
+    hass: HomeAssistant, listener: Callable[[], Awaitable[None]]
+) -> None:
+    """Await `listener` after every change of the energy settings, ours too.
+
+    Home Assistant awaits it inside its own update, so it must return quickly.
+    There is no way to stop listening: a listener must check itself whether
+    it is still wanted. A manager without listeners is left alone.
+    """
+    manager = await energy_data.async_get_manager(hass)
+    listen = getattr(manager, "async_listen_updates", None)
+    if callable(listen):
+        listen(listener)
 
 
 def validate(update: Mapping[str, list[Any]]) -> dict[str, Any]:

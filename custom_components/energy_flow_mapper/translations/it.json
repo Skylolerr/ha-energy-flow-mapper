@@ -186,6 +186,9 @@
     },
     "rest_name_empty": {
       "message": "Il nome non deve essere vuoto."
+    },
+    "rest_not_removed": {
+      "message": "Questo dispositivo resto è ancora nelle impostazioni energetiche, oppure non è stato creato da Energy Flow Mapper. Qui si possono eliminare solo gli aiutanti di un dispositivo resto rimosso dalle impostazioni energetiche."
     }
   },
   "issues": {

@@ -186,6 +186,9 @@
     },
     "rest_name_empty": {
       "message": "Der Name darf nicht leer sein."
+    },
+    "rest_not_removed": {
+      "message": "Dieses Restgerät ist noch in den Energieeinstellungen, oder es wurde nicht von Energy Flow Mapper erstellt. Hier lassen sich nur die Helfer eines Restgeräts löschen, das aus den Energieeinstellungen entfernt wurde."
     }
   },
   "issues": {

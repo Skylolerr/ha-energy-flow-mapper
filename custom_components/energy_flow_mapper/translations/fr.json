@@ -186,6 +186,9 @@
     },
     "rest_name_empty": {
       "message": "Le nom ne doit pas être vide."
+    },
+    "rest_not_removed": {
+      "message": "Cet appareil de reste est encore dans les réglages d’énergie, ou il n’a pas été créé par Energy Flow Mapper. Seuls les assistants d’un appareil de reste retiré des réglages d’énergie peuvent être supprimés ici."
     }
   },
   "issues": {

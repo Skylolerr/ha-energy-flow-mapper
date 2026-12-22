@@ -71,3 +71,12 @@ def test_every_setup_reason_has_a_message() -> None:
     # Each reason the solar setup is blocked for is also an exception key.
     missing = [r for r in Blocked if f"exceptions.{r}.message" not in STRINGS]
     assert missing == []
+
+
+def test_every_rest_refusal_has_a_message() -> None:
+    # The refusals of rest devices, read from the module that raises them.
+    source = (BASE / "untracked_meter.py").read_text(encoding="utf-8")
+    keys = set(re.findall(r'_refused\("(\w+)"\)', source))
+    assert "rest_not_removed" in keys
+    missing = [key for key in keys if f"exceptions.{key}.message" not in STRINGS]
+    assert missing == []

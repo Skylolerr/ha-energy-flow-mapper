@@ -736,6 +736,8 @@ async def test_schema_rejects_unknown_change_type(
             "kind": "electricity",
             "stat": "x",
         },
+        {"type": f"{DOMAIN}/delete_rest_helpers", "stat": "x"},
+        {"type": f"{DOMAIN}/retry_rest_sync"},
     ],
 )
 async def test_admin_required(
@@ -1522,6 +1524,7 @@ async def test_import_round_trip(
     )
     assert response["success"], response
     assert response["result"]["backup_id"]
+    assert response["result"]["rest_failed"] == []
     assert await energy_access.async_get_prefs(hass) == as_stored(ENERGY_PREFS)
     response = await send(hass_ws_client, hass, type=f"{DOMAIN}/backups")
     assert response["result"]["backups"][0]["summary"] == {"imported": 1}
@@ -3851,3 +3854,305 @@ async def test_get_survives_a_template_that_fails(
     assert response["success"], response
     assert response["result"]["inputs"] == {}
     assert response["result"]["issues"] == []
+
+
+# --- Rest devices kept in line by the writes -----------------------------------
+
+MAIN = "sensor.main_energy"
+REST = "sensor.main_rest"
+
+
+def _number(hass: HomeAssistant, entity_id: str) -> float | None:
+    state = hass.states.get(entity_id)
+    assert state is not None, entity_id
+    try:
+        return float(state.state)
+    except ValueError:
+        return None
+
+
+async def _create_rest(hass: HomeAssistant, hass_ws_client: WebSocketGenerator) -> None:
+    """Make the rest of Main (energy 0; no power, the kitchen has no power sensor)."""
+    _meter(hass, MAIN, state="10.0")
+    _meter(hass, "sensor.kitchen_energy", state="4.0")
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/create_rest_device",
+        parent=MAIN,
+        name="Main rest",
+        power_name="Main rest power",
+    )
+    assert response["success"], response
+    assert response["result"] == {"entity_id": REST, "stat_rate": None}
+    await hass.async_block_till_done()
+
+
+async def _save(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator, *changes: dict[str, Any]
+) -> dict[str, Any]:
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/save",
+        base_hash=await current_hash(hass_ws_client, hass),
+        changes=list(changes),
+    )
+    assert response["success"], response
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return dict(response["result"])
+
+
+async def _restore(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator, backup_id: str
+) -> dict[str, Any]:
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/restore",
+        backup_id=backup_id,
+        base_hash=await current_hash(hass_ws_client, hass),
+    )
+    assert response["success"], response
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return dict(response["result"])
+
+
+ADD_REST = {"type": "add", "stat": REST, "parent": MAIN}
+
+
+async def _saved_rest(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator
+) -> dict[str, Any]:
+    """Make the rest of Main and save it; Main then moves on, the rest reads 2."""
+    await _create_rest(hass, hass_ws_client)
+    result = await _save(hass, hass_ws_client, ADD_REST)
+    _meter(hass, MAIN, state="12.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 2.0
+    return result
+
+
+def _rest_record(entry: MockConfigEntry) -> dict[str, Any]:
+    helpers = entry.runtime_data.helpers
+    record = helpers.record(helpers.rest_helpers(REST)["rest_energy"])
+    assert record is not None
+    return dict(record)
+
+
+async def _write_outside(hass: HomeAssistant, devices: list[dict[str, Any]]) -> None:
+    """Change the devices as Home Assistant's energy page does."""
+    await energy_access.async_write(hass, {"device_consumption": devices})
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_save_syncs_rest_helpers(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """Every save brings the rest helpers in line, deleting what left the settings."""
+    result = await _saved_rest(hass, hass_ws_client)
+    assert result["rest_failed"] == []
+
+    # A new child below Main joins the formula without a step.
+    result = await _save(
+        hass,
+        hass_ws_client,
+        {"type": "move", "stat": "sensor.garage_energy", "parent": MAIN},
+    )
+    assert result["rest_failed"] == []
+    assert _rest_record(loaded_entry)["inputs"] == [
+        [MAIN, 1],
+        ["sensor.kitchen_energy", -1],
+        ["sensor.garage_energy", -1],
+    ]
+    assert _number(hass, REST) == 2.0
+    _meter(hass, MAIN, state="13.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 3.0
+
+    # Removed by a save, its helper is deleted and remembered for undo.
+    result = await _save(hass, hass_ws_client, {"type": "remove", "stat": REST})
+    assert result["rest_failed"] == []
+    helpers = loaded_entry.runtime_data.helpers
+    assert helpers.rests() == []
+    assert hass.states.get(REST) is None
+    assert hass.config_entries.async_entries("template") == []
+    assert [item["stat"] for item in helpers.removed_rests()] == [REST]
+
+
+async def test_undo_of_creating_save_deletes_and_redo_recreates(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """Undo of the save that added the rest deletes it; redo brings it back."""
+    saved = await _saved_rest(hass, hass_ws_client)
+    helpers = loaded_entry.runtime_data.helpers
+
+    undone = await _restore(hass, hass_ws_client, saved["backup_id"])
+    assert undone["rest_failed"] == []
+    assert REST not in device_list(await energy_access.async_get_prefs(hass))
+    assert helpers.rests() == []
+    assert hass.states.get(REST) is None
+    (removed,) = helpers.removed_rests()
+    assert removed["stat"] == REST
+    assert removed["parent"] == MAIN
+
+    # Redo: the backup the undo made holds the rest device again.
+    response = await send(hass_ws_client, hass, type=f"{DOMAIN}/backups")
+    newest = response["result"]["backups"][0]["id"]
+    redone = await _restore(hass, hass_ws_client, newest)
+    assert redone["rest_failed"] == []
+    assert REST in device_list(await energy_access.async_get_prefs(hass))
+    assert helpers.rests() == [REST]
+    assert helpers.removed_rests() == []
+    assert _rest_record(loaded_entry)["pending"] is False
+    # Without a recorder it goes on from 0.
+    assert _number(hass, REST) == 0.0
+    _meter(hass, MAIN, state="13.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 1.0
+
+
+async def test_outside_change_rewrites_but_does_not_delete(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """A change on Home Assistant's energy page rewrites; removing deletes nothing."""
+    await _saved_rest(hass, hass_ws_client)
+    devices = (await energy_access.async_get_prefs(hass))["device_consumption"]
+    for device in devices:
+        if device["stat_consumption"] == "sensor.garage_energy":
+            device["included_in_stat"] = MAIN
+    await _write_outside(hass, devices)
+    assert _rest_record(loaded_entry)["inputs"][-1] == ["sensor.garage_energy", -1]
+    assert _number(hass, REST) == 2.0
+
+    await _write_outside(hass, [d for d in devices if d["stat_consumption"] != REST])
+    helpers = loaded_entry.runtime_data.helpers
+    assert helpers.rests() == [REST]
+    assert helpers.removed_rests() == []
+    assert _number(hass, REST) == 2.0
+    response = await send(hass_ws_client, hass, type=f"{DOMAIN}/get")
+    assert response["result"]["rest"] == {"removed_outside": [REST]}
+
+
+async def test_get_reports_rest_status(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """`get` tells the panel what each recorded rest device is doing."""
+    response = await send(hass_ws_client, hass, type=f"{DOMAIN}/get")
+    assert response["result"]["rest"] == {"removed_outside": []}
+    await _saved_rest(hass, hass_ws_client)
+    response = await send(hass_ws_client, hass, type=f"{DOMAIN}/get")
+    assert response["result"]["rest"] == {
+        REST: {"parent": MAIN, "power": None, "problem": None},
+        "removed_outside": [],
+    }
+
+
+async def test_delete_rest_helpers_only_when_not_in_settings(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """Only a rest device removed outside the panel can have its helpers deleted."""
+    await _saved_rest(hass, hass_ws_client)
+    for stat in (REST, "sensor.garage_energy", "sensor.nothing"):
+        response = await send(
+            hass_ws_client, hass, type=f"{DOMAIN}/delete_rest_helpers", stat=stat
+        )
+        assert response["error"]["translation_key"] == "rest_not_removed", stat
+    helpers = loaded_entry.runtime_data.helpers
+    assert helpers.rests() == [REST]
+
+    devices = (await energy_access.async_get_prefs(hass))["device_consumption"]
+    await _write_outside(hass, [d for d in devices if d["stat_consumption"] != REST])
+    response = await send(
+        hass_ws_client, hass, type=f"{DOMAIN}/delete_rest_helpers", stat=REST
+    )
+    assert response["success"], response
+    await hass.async_block_till_done()
+    assert helpers.rests() == []
+    assert helpers.entries() == []
+    assert hass.states.get(REST) is None
+    assert hass.config_entries.async_entries("template") == []
+    response = await send(hass_ws_client, hass, type=f"{DOMAIN}/get")
+    assert response["result"]["rest"] == {"removed_outside": []}
+
+
+async def test_save_reports_rest_sync_failure(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A sync that fails never fails the save; the rest devices are named."""
+    await _saved_rest(hass, hass_ws_client)
+
+    async def boom(*args: Any, **kwargs: Any) -> list[str]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(websocket_module, "async_sync", boom)
+    result = await _save(
+        hass,
+        hass_ws_client,
+        {"type": "rename", "stat": "sensor.garage_energy", "name": "Garage"},
+    )
+    assert result["backup_id"]
+    assert result["rest_failed"] == [REST]
+    assert "boom" in caplog.text
+    prefs = await energy_access.async_get_prefs(hass)
+    assert device_list(prefs)["sensor.garage_energy"]["name"] == "Garage"
+
+    response = await send(hass_ws_client, hass, type=f"{DOMAIN}/retry_rest_sync")
+    assert response["result"] == {"rest_failed": [REST]}
+
+
+async def test_retry_rest_sync_deletes_what_was_removed_outside(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """Trying again is a sync of the panel: it deletes and remembers for undo."""
+    await _saved_rest(hass, hass_ws_client)
+    devices = (await energy_access.async_get_prefs(hass))["device_consumption"]
+    await _write_outside(hass, [d for d in devices if d["stat_consumption"] != REST])
+    response = await send(hass_ws_client, hass, type=f"{DOMAIN}/retry_rest_sync")
+    assert response["result"] == {"rest_failed": []}
+    await hass.async_block_till_done()
+    helpers = loaded_entry.runtime_data.helpers
+    assert helpers.rests() == []
+    assert hass.states.get(REST) is None
+
+
+async def test_card_names_rest_devices(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    hass_read_only_access_token: str,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """The card learns which device is the rest of which parent."""
+    response = await send(
+        hass_ws_client, hass, hass_read_only_access_token, type=f"{DOMAIN}/card"
+    )
+    assert response["result"]["rest_of"] == {}
+    await _saved_rest(hass, hass_ws_client)
+    response = await send(
+        hass_ws_client, hass, hass_read_only_access_token, type=f"{DOMAIN}/card"
+    )
+    assert response["result"]["rest_of"] == {REST: MAIN}
+    response = await send(
+        hass_ws_client,
+        hass,
+        hass_read_only_access_token,
+        type=f"{DOMAIN}/card",
+        kind="water",
+    )
+    assert response["result"]["rest_of"] == {}

@@ -7,6 +7,7 @@ dashboard shows every user anyway.
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime
 from time import monotonic
@@ -134,7 +135,16 @@ from .sum_meter import (
     check_sum_members,
 )
 from .transfer import InvalidImportError, build_export, parse_import
-from .untracked_meter import async_add_rest_power, async_create_rest
+from .untracked_meter import (
+    async_add_rest_power,
+    async_create_rest,
+    async_delete_removed_rest,
+    async_sync,
+    rest_parents,
+    rest_status,
+)
+
+_LOGGER = logging.getLogger(__name__)
 
 ATTR_BASE_HASH = "base_hash"
 ATTR_CHANGES = "changes"
@@ -301,6 +311,8 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
     async_register_command(hass, websocket_create_sum_meter)
     async_register_command(hass, websocket_create_rest_device)
     async_register_command(hass, websocket_add_rest_power)
+    async_register_command(hass, websocket_delete_rest_helpers)
+    async_register_command(hass, websocket_retry_rest_sync)
     async_register_command(hass, websocket_solar_setup_preview)
     async_register_command(hass, websocket_create_solar_setup)
     async_register_command(hass, websocket_daily_check)
@@ -451,7 +463,8 @@ async def websocket_get(
     judges them. `solar_places` are where the user placed each solar (solar
     statistic -> meter), `solar_counted` the solar sources each of those
     meters counts (`hints.counted_solars`; only meters that count one).
-    `hints` are the hints of devices and sources (see `hints`).
+    `hints` are the hints of devices and sources (see `hints`). `rest` is
+    what the recorded rest devices are doing (`untracked_meter.rest_status`).
     """
     runtime = _runtime(hass)
     prefs = await energy_access.async_get_prefs(hass)
@@ -540,6 +553,7 @@ async def websocket_get(
                 for meter in in_answer
                 if (solars := counted_solars(hass, prefs, holds, meter))
             },
+            "rest": rest_status(runtime, prefs),
         },
     )
 
@@ -607,8 +621,10 @@ async def _async_write_with_backup(
     started, the backup is kept even if it fails, because Home Assistant may
     already use the new settings. The groups are stored last, so a write that
     Home Assistant refuses leaves them as they were. The result's hash covers
-    the preferences and the stored groups as they are afterwards. The caller
-    holds the runtime's lock.
+    the preferences and the stored groups as they are afterwards. Then the
+    rest helpers follow the new settings; `rest_failed` names the rest devices
+    that could not, the write stands anyway. The caller holds the runtime's
+    lock.
     """
     runtime = _runtime(connection.hass)
     energy_access.validate(update)
@@ -633,7 +649,23 @@ async def _async_write_with_backup(
     return {
         "hash": state_hash(prefs, clean_groups(runtime.groups.groups(), prefs)),
         ATTR_BACKUP_ID: backup_id,
+        "rest_failed": await _async_sync_rests(connection.hass, runtime, prefs),
     }
+
+
+async def _async_sync_rests(
+    hass: HomeAssistant, runtime: EnergyFlowMapperData, prefs: Prefs
+) -> list[str]:
+    """Bring the rest helpers in line with `prefs`, deleting what left them.
+
+    Return the rest devices that failed; never raises: a sync that fails as
+    a whole names every recorded rest device. The caller holds the lock.
+    """
+    try:
+        return await async_sync(hass, runtime, prefs, delete=True)
+    except Exception:
+        _LOGGER.exception("Updating the rest devices failed")
+        return runtime.helpers.rests()
 
 
 @websocket_command(
@@ -898,6 +930,43 @@ async def websocket_add_rest_power(
             hass, runtime.helpers, prefs, msg["stat"], msg[ATTR_NAME].strip()
         )
     connection.send_result(msg["id"], {"stat_rate": stat_rate})
+
+
+@websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/delete_rest_helpers",
+        vol.Required("stat"): str,
+    }
+)
+@require_admin
+@async_response
+async def websocket_delete_rest_helpers(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Delete the helpers of a rest device removed outside the panel.
+
+    Refused for a device in the saved settings and for anything that is no
+    recorded rest device.
+    """
+    runtime = _runtime(hass)
+    async with runtime.lock:
+        prefs = await energy_access.async_get_prefs(hass)
+        await async_delete_removed_rest(hass, runtime, prefs, msg["stat"])
+    connection.send_result(msg["id"])
+
+
+@websocket_command({vol.Required("type"): f"{DOMAIN}/retry_rest_sync"})
+@require_admin
+@async_response
+async def websocket_retry_rest_sync(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Bring the rest helpers in line with the saved settings again, as a save does."""
+    runtime = _runtime(hass)
+    async with runtime.lock:
+        prefs = await energy_access.async_get_prefs(hass)
+        failed = await _async_sync_rests(hass, runtime, prefs)
+    connection.send_result(msg["id"], {"rest_failed": failed})
 
 
 @websocket_command(
@@ -1284,7 +1353,8 @@ async def websocket_card(
 
     Only what the card shows: the devices of the list with name, parent, rate
     sensor and area, the groups and sources of the list, the solar places at
-    its devices, and with `period` the energy,
+    its devices, the rest devices among them (`rest_of`: stat -> parent, or
+    "home"), and with `period` the energy,
     untracked values and warnings. No prices or costs, and nothing to change.
     """
     runtime = _runtime(hass)
@@ -1373,6 +1443,10 @@ async def websocket_card(
                 for s in sources
             )
         },
+        # The rest device that counts the untracked consumption of a parent.
+        "rest_of": (
+            rest_parents(runtime, prefs) if kind is DeviceKind.ELECTRICITY else {}
+        ),
         "water_unit": water_unit(hass),
         "gas_unit": gas_unit(hass),
         "home_supported": energy_access.home_supported(),

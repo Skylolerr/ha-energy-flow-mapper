@@ -349,10 +349,11 @@ def _loaded(hass: HomeAssistant, runtime: EnergyFlowMapperData) -> bool:
     )
 
 
-async def _async_resync(hass: HomeAssistant, runtime: EnergyFlowMapperData) -> None:
+async def async_resync(hass: HomeAssistant, runtime: EnergyFlowMapperData) -> None:
     """Sync all rest helpers with the saved settings; never deletes.
 
-    Nothing happens once the entry is unloaded.
+    For the waits, the setup and changes of the energy settings; it takes the
+    lock itself. Nothing happens once the entry is unloaded.
     """
     try:
         async with runtime.lock:
@@ -375,7 +376,7 @@ def _async_wait(
             return
         _async_cancel_wait(runtime, stat)
         hass.async_create_task(
-            _async_resync(hass, runtime), f"{DOMAIN} rest device {stat}"
+            async_resync(hass, runtime), f"{DOMAIN} rest device {stat}"
         )
 
     _async_cancel_wait(runtime, stat)
@@ -765,6 +766,29 @@ async def async_sync(
     except Exception:
         _LOGGER.exception("Forgetting removed rest devices failed")
     return failed
+
+
+async def async_delete_removed_rest(
+    hass: HomeAssistant, runtime: EnergyFlowMapperData, prefs: Prefs, stat: str
+) -> None:
+    """Delete the helpers of the rest device `stat`, removed outside the panel.
+
+    Only for a recorded rest device that is not in `prefs`; it is remembered
+    for undo like one a save removed. The caller holds `runtime.lock`.
+    """
+    if stat not in runtime.helpers.rests() or stat in {
+        device[STAT] for device in _devices(prefs)
+    }:
+        raise _refused("rest_not_removed")
+    _async_cancel_wait(runtime, stat)
+    await _async_remove_rest(hass, runtime, stat)
+
+
+def rest_parents(runtime: EnergyFlowMapperData, prefs: Prefs) -> dict[str, str]:
+    """Return the counting rest devices of `prefs`: stat -> parent (or `HOME`)."""
+    prefs = {**prefs, KEY_DEVICES: _devices(prefs)}
+    counting = counting_rests(prefs, runtime.helpers.rests())
+    return {stat: parent for parent, stat in counting.items()}
 
 
 def rest_status(runtime: EnergyFlowMapperData, prefs: Prefs) -> dict[str, Any]:

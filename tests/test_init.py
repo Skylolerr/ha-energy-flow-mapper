@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -9,7 +10,7 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 
-from custom_components.energy_flow_mapper import energy_access
+from custom_components.energy_flow_mapper import energy_access, untracked_meter
 from custom_components.energy_flow_mapper.const import (
     DOMAIN,
     GROUPS_STORAGE_KEY,
@@ -131,3 +132,81 @@ async def test_manager_without_expected_methods(
 
     monkeypatch.setattr(energy_access.energy_data, "async_get_manager", fake_manager)
     assert not await energy_access.async_is_supported(hass)
+
+
+async def test_rest_sync_on_setup_and_on_every_energy_change(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Setup syncs once; every change of the energy settings syncs again.
+
+    A listener of an entry that was unloaded or loaded again does nothing.
+    """
+    calls: list[object] = []
+
+    async def resync(hass: HomeAssistant, runtime: object) -> None:
+        calls.append(runtime)
+
+    monkeypatch.setattr(untracked_meter, "async_resync", resync)
+    first = loaded_entry.runtime_data
+    await energy_access.async_write(hass, {"device_consumption": []})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert calls == [first]
+
+    assert await hass.config_entries.async_reload(loaded_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    second = loaded_entry.runtime_data
+    assert calls == [first, second]
+    await energy_access.async_write(hass, {"device_consumption": []})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert calls == [first, second, second]
+
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    await energy_access.async_write(hass, {"device_consumption": []})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert calls == [first, second, second]
+
+
+async def test_setup_syncs_rest_helpers_in_the_background(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first sync does not hold up the setup."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def resync(hass: HomeAssistant, runtime: object) -> None:
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(untracked_meter, "async_resync", resync)
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    assert config_entry.state is ConfigEntryState.LOADED
+    await started.wait()
+    release.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_unsupported_energy_api_does_not_sync(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a fitting energy API nothing listens and nothing syncs."""
+    calls: list[object] = []
+
+    async def resync(hass: HomeAssistant, runtime: object) -> None:
+        calls.append(runtime)
+
+    monkeypatch.setattr(untracked_meter, "async_resync", resync)
+    monkeypatch.setattr(
+        energy_access, "REQUIRED_NAMES", ("async_get_manager", "NOT_THERE")
+    )
+    config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await energy_access.async_write(hass, {"device_consumption": []})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert calls == []

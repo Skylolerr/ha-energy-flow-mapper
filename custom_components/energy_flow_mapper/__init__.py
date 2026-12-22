@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
-from . import energy_access
+from . import energy_access, untracked_meter
 from .backups import BackupStore
 from .const import (
     CONF_MAX_BACKUPS,
@@ -84,13 +85,47 @@ async def async_setup_entry(
         card_url=card_url,
     )
     await async_register_panel(hass)
+    if supported:
+        await _async_keep_rests_in_line(hass, entry)
     return True
+
+
+async def _async_keep_rests_in_line(
+    hass: HomeAssistant, entry: EnergyFlowMapperConfigEntry
+) -> None:
+    """Sync the rest helpers now and after every change of the energy settings.
+
+    The sync after setup resumes what waited before a restart. A change made
+    on Home Assistant's energy page is followed without deleting anything;
+    our own saves sync themselves, the second sync then finds nothing to do.
+    Home Assistant awaits the listener inside its update, so the sync only
+    runs as a task of the entry (it waits for the lock a save may hold). The
+    listener cannot be removed again: once this load is over it does nothing.
+    """
+    runtime = entry.runtime_data
+
+    def schedule() -> None:
+        # Not eager: it starts once the entry is loaded.
+        entry.async_create_background_task(
+            hass,
+            untracked_meter.async_resync(hass, runtime),
+            f"{DOMAIN} rest devices",
+            eager_start=False,
+        )
+
+    async def changed() -> None:
+        if entry.state is ConfigEntryState.LOADED and entry.runtime_data is runtime:
+            schedule()
+
+    await energy_access.async_listen_updates(hass, changed)
+    schedule()
 
 
 async def async_unload_entry(
     hass: HomeAssistant, entry: EnergyFlowMapperConfigEntry
 ) -> bool:
     """Remove the panel and the card; backups are always saved immediately."""
+    untracked_meter.async_cancel_rest_waits(entry.runtime_data)
     async_unregister_panel(hass)
     async_unregister_card(hass, entry.runtime_data.card_url)
     return True

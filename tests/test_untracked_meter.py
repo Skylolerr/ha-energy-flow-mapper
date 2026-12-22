@@ -818,11 +818,13 @@ async def test_sync_waits_for_inputs_before_rebasing(
     runtime = loaded_entry.runtime_data
     prefs, _ = await _main_rest(hass, runtime)
     _garage_below_main(prefs)
-    # The listener reads the saved settings when the input is back.
+    _meter(hass, "sensor.garage_energy", state="unavailable")
+    # The listener reads the saved settings when the input is back; the
+    # energy settings' own listener syncs the write first.
     await energy_access.async_write(
         hass, {"device_consumption": prefs["device_consumption"]}
     )
-    _meter(hass, "sensor.garage_energy", state="unavailable")
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert await _sync(hass, runtime, prefs) == []
     assert _number(hass, REST) is None
     record = _energy_record(runtime, REST)
@@ -1419,15 +1421,16 @@ async def test_resync_does_nothing_after_unload(
     runtime = loaded_entry.runtime_data
     prefs, _ = await _main_rest(hass, runtime)
     _garage_below_main(prefs)
+    _meter(hass, "sensor.garage_energy", state="unknown")
     await energy_access.async_write(
         hass, {"device_consumption": prefs["device_consumption"]}
     )
-    _meter(hass, "sensor.garage_energy", state="unknown")
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert await _sync(hass, runtime, prefs) == []
     untracked_meter.async_cancel_rest_waits(runtime)
     assert await hass.config_entries.async_unload(loaded_entry.entry_id)
     _meter(hass, "sensor.garage_energy", state="3.0")
-    await untracked_meter._async_resync(hass, runtime)
+    await untracked_meter.async_resync(hass, runtime)
     await hass.async_block_till_done()
     assert _number(hass, REST) is None
     assert _energy_record(runtime, REST)["pending"] is True
@@ -1442,3 +1445,53 @@ async def test_sync_skips_devices_without_a_statistic(
     prefs["device_consumption"].append({"name": "broken"})
     assert await _sync(hass, runtime, prefs) == []
     assert untracked_meter.rest_status(runtime, prefs)[REST]["problem"] is None
+
+
+async def test_setup_resumes_pending_rebase(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """A rebase that waited for its inputs goes on after a restart."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    _garage_below_main(prefs)
+    _meter(hass, "sensor.garage_energy", state="unavailable")
+    # Saved outside the panel: the listener's sync waits for the garage.
+    await energy_access.async_write(
+        hass, {"device_consumption": prefs["device_consumption"]}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert _energy_record(runtime, REST)["pending"] is True
+    assert REST in runtime.rest_waits
+
+    # Unloading stops the wait; the garage reports while the entry is down.
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    assert runtime.rest_waits == {}
+    _meter(hass, "sensor.garage_energy", state="3.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) is None
+
+    assert await hass.config_entries.async_setup(loaded_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    runtime = loaded_entry.runtime_data
+    assert _energy_record(runtime, REST)["pending"] is False
+    assert _number(hass, REST) == 2.0
+    _meter(hass, MAIN, state="13.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 3.0
+
+
+async def test_resync_logs_a_failure(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A sync of the listener or the setup that fails is logged, not raised."""
+
+    async def boom(*args: Any, **kwargs: Any) -> list[str]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(untracked_meter, "async_sync", boom)
+    await untracked_meter.async_resync(hass, loaded_entry.runtime_data)
+    assert "Updating the rest devices failed" in caplog.text
+    assert not loaded_entry.runtime_data.lock.locked()
