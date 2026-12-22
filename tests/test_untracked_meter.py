@@ -194,8 +194,29 @@ async def test_rest_template_offset_text(
 
 async def test_rest_template_without_offset_has_no_tail() -> None:
     assert "round(3)" in rest_energy_template(TERMS, 0)
-    assert "+ 0" not in rest_energy_template(TERMS, 0)
+    assert "+ 0)" not in rest_energy_template(TERMS, 0)
     assert ") | round(1)" in rest_power_template(TERMS)
+
+
+async def test_rest_templates_show_no_negative_zero(hass: HomeAssistant) -> None:
+    """A difference that rounds to 0 from below reads 0.0, not -0.0."""
+    _set(hass, "sensor.p", "0.3", "kWh")
+    _set(hass, "sensor.a", "0.1", "kWh")
+    _set(hass, "sensor.b", "0.2", "kWh")
+    # 0.3 - 0.1 - 0.2 is a tiny negative number in floating point.
+    text = Template(rest_energy_template(TERMS, 0), hass).async_render(
+        parse_result=False
+    )
+    assert text == "0.0"
+    _set(hass, "sensor.p", "0.3", "W")
+    _set(hass, "sensor.a", "0.1", "W")
+    _set(hass, "sensor.b", "0.2", "W")
+    text = Template(rest_power_template(TERMS), hass).async_render(parse_result=False)
+    assert text == "0.0"
+    # Any other value reads as before.
+    _energy_states(hass)
+    assert render(hass, rest_energy_template(TERMS, -5.5)) == -0.5
+    assert render(hass, rest_energy_template(TERMS, 0)) == 5.0
 
 
 async def test_rest_value_matches_template(hass: HomeAssistant) -> None:

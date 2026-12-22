@@ -108,14 +108,15 @@ def rest_energy_template(terms: list[Term], offset: float) -> str:
     """Return the template of a rest device's energy (kWh, 3 decimals).
 
     The signed sum of `terms` plus `offset` (kWh), which lifts the starting
-    value; `none` while an input has no number or an unknown unit.
+    value; `none` while an input has no number or an unknown unit. A value
+    that rounds to 0 reads 0.0, never -0.0.
     """
-    return _template(_terms(terms), energy=True, offset=offset)
+    return _template(_terms(terms), energy=True, offset=offset, plain_zero=True)
 
 
 def rest_power_template(terms: list[Term]) -> str:
     """Return the template of a rest device's power (W, 1 decimal)."""
-    return _template(_terms(terms), energy=False)
+    return _template(_terms(terms), energy=False, plain_zero=True)
 
 
 def rest_value(hass: HomeAssistant, terms: list[Term], *, energy: bool) -> float | None:

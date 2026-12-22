@@ -279,18 +279,21 @@ def _offset_text(offset: float) -> str:
     return f" {'+' if offset > 0 else '-'} {text}"
 
 
-def _template(
+def _template(  # noqa: PLR0913
     terms: list[_Term],
     *,
     energy: bool,
     offset: float = 0,
     guard: str = "",
     floor: str = "",
+    plain_zero: bool = False,
 ) -> str:
     """Return a template of the signed `terms` (+ offset), in kWh or W.
 
     `guard` is one more condition for a number (else `none`); while `floor`
-    holds, a value below 0 is 0.
+    holds, a value below 0 is 0. With `plain_zero`, a value that rounds to 0
+    from below reads 0.0, not -0.0 (`+ 0` after rounding changes no other
+    value).
     """
     read, table, decimals = (
         (_kwh, _table("kwh", KWH), ENERGY_DECIMALS)
@@ -312,8 +315,10 @@ def _template(
     check = " and ".join([part[1] for part in parts] + ([guard] if guard else []))
     if floor:
         expression = f"[{expression}, 0] | max if {floor} else {expression}"
+    tail = " + 0" if plain_zero else ""
     return (
-        f"{sets}{{% if {check} %}}{{{{ ({expression}) | round({decimals}) }}}}"
+        f"{sets}{{% if {check} %}}"
+        f"{{{{ ({expression}) | round({decimals}){tail} }}}}"
         "{% else %}{{ none }}{% endif %}"
     )
 
