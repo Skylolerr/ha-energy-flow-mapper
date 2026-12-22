@@ -13,6 +13,7 @@ import {
   TOUCH_DRAG_SCALE,
 } from "../src/energy-flow-mapper-panel";
 import { README_ANCHORS } from "../src/hints";
+import { type SumContext, sumRates } from "../src/sum";
 import type {
   BackupEntry,
   Change,
@@ -4024,8 +4025,8 @@ describe("groups", () => {
   it("adds a power sensor that two members share once to the sum", async () => {
     const el = await mount(mockHass());
     el._change({ type: "set_rate", stat: "sensor.tv", stat_rate: "sensor.server_power" });
-    const sumRates = (el as unknown as { _sumRates(stats: string[]): { rates: string[] } })._sumRates.bind(el);
-    expect(sumRates(["sensor.server", "sensor.tv"]).rates).toEqual(["sensor.server_power"]);
+    const sum = (el as unknown as { _sumContext(): SumContext })._sumContext();
+    expect(sumRates(sum, ["sensor.server", "sensor.tv"]).rates).toEqual(["sensor.server_power"]);
   });
 
   it("creates a sum meter from a group: add, move_group and moves, group gone", async () => {

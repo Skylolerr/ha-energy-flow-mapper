@@ -19,7 +19,6 @@ import {
   rateValue,
   sourceRows,
   type SourceRole,
-  subtree,
   tabKind,
   kindField,
   type TreeNode,
@@ -56,7 +55,25 @@ import {
   missingHint,
   renderEdge,
 } from "./diagram-text";
-import { evidenceText, NO_EVIDENCE } from "./evidence";
+import { NO_EVIDENCE } from "./evidence";
+import {
+  emptySumCheck,
+  isSolarMeter,
+  type SumCheck,
+  type SumContext,
+  sumHolders,
+  sumMembers,
+  sumOptions,
+  sumParent,
+  sumPeriodic,
+  sumRates,
+  sumReason,
+  sumReplaceable,
+  sumSaveFirst,
+  sumSolar,
+  sumStateClasses,
+  sumUnchecked,
+} from "./sum";
 import {
   canDismiss,
   hintEvent,
@@ -128,7 +145,6 @@ import type {
   Tab,
   StatInfo,
   StatType,
-  StatsEvidence,
   ValidateResult,
   WSError,
 } from "./types";
@@ -301,25 +317,6 @@ function sensorOf(config: Record<string, unknown>, key: string): string {
 
 /** Errors whose `stat` may be a group id; the panel shows the group's name instead. */
 const GROUP_ERRORS: ReadonlySet<string> = new Set(["unknown_group", "group_parents_differ", "group_loop", "group_exists"]);
-
-/** State classes of meters a sensor group can add up (as `create_sum_meter` checks). */
-const METER_STATE_CLASSES = ["total", "total_increasing"];
-
-/**
- * The on-demand check of an open sum dialog's members for periodic meters,
- * per member (its evidence does not depend on the others): what was found,
- * what could not be checked (`failed`) and what is being checked (`pending`).
- */
-interface SumCheck {
-  evidence: Record<string, StatsEvidence>;
-  failed: string[];
-  pending: string[];
-}
-
-/** A check of nothing yet. */
-function emptySumCheck(): SumCheck {
-  return { evidence: {}, failed: [], pending: [] };
-}
 
 /** Prefix of drop targets on sources: `src:<assign role>:<block id>`. */
 const SOURCE_TARGET = "src:";
@@ -654,10 +651,11 @@ export class EnergyFlowMapperPanel extends LitElement {
     }
     // The members of an open sum are checked for periodic meters, again when they change.
     if (this._dialog?.kind === "sum") {
-      const { all } = this._sumMembers(this._dialog);
+      const sum = this._sumContext();
+      const { all } = sumMembers(sum, this._dialog);
       const { evidence, failed, pending } = this._sumCheck;
       const missing = all.filter((stat) => !(stat in evidence) && !failed.includes(stat) && !pending.includes(stat));
-      if (missing.length > 0 && this._sumSolar(all, this._dialog.grossOk) === null) {
+      if (missing.length > 0 && sumSolar(sum, all, this._dialog.grossOk) === null) {
         void this._checkSum(missing);
       }
     }
@@ -2204,57 +2202,15 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (dialog.named) {
       return;
     }
-    const { all } = this._sumMembers(dialog);
-    const replacing = dialog.replace === false ? null : this._sumReplaceable(all);
+    const sum = this._sumContext();
+    const { all } = sumMembers(sum, dialog);
+    const replacing = dialog.replace === false ? null : sumReplaceable(sum, all);
     const own = replacing === null ? undefined : this.draft.find((d) => d.stat_consumption === replacing)?.name;
     const base =
       dialog.group !== null
         ? (this._groups.find((g) => g.id === dialog.group)?.name ?? "")
         : this._name(dialog.origin ?? "", this.draft);
     this._renameValue = own || `${base} ${this._meterSuffix()}`;
-  }
-
-  /** The sensors of a sum: every device of the group (fixed), then the added ones. */
-  private _sumMembers(dialog: SumDialog): { fixed: string[]; all: string[] } {
-    const fixed = dialog.group !== null ? groupDevices(this._groups, dialog.group) : [];
-    return { fixed, all: [...fixed, ...dialog.added.filter((stat) => !fixed.includes(stat))] };
-  }
-
-  /** The real parent of the new meter: the group's, or that of the device it was opened from. */
-  private _sumParent(dialog: SumDialog): string | null {
-    if (dialog.group !== null) {
-      return this._groups.find((g) => g.id === dialog.group)?.parent ?? null;
-    }
-    return this.draft.find((d) => d.stat_consumption === dialog.origin)?.included_in_stat ?? null;
-  }
-
-  /**
-   * Why a sensor group helper cannot add up `stat`, or null when it can: it
-   * needs a sensor entity with the tab's device class and a meter state class
-   * (as `create_sum_meter` checks).
-   */
-  private _sumReason(stat: string): string | null {
-    const info = this._info(stat);
-    const entity = info ? info.entity_id : stat.includes(":") ? null : stat;
-    if (entity === null) {
-      return this._t("sum_reason_external");
-    }
-    if (!entity.startsWith("sensor.")) {
-      return this._t("sum_reason_not_sensor");
-    }
-    const state = this.hass?.states[entity];
-    if (state === undefined) {
-      return this._t("sum_reason_unavailable");
-    }
-    const kind = this._deviceKind();
-    const expected = kind === "electricity" ? "energy" : kind;
-    if ((state.attributes.device_class ?? info?.device_class) !== expected) {
-      return this._t("sum_reason_device_class", { device_class: expected });
-    }
-    if (!METER_STATE_CLASSES.includes(String(state.attributes.state_class))) {
-      return this._t("sum_reason_state_class");
-    }
-    return null;
   }
 
   /**
@@ -2271,137 +2227,26 @@ export class EnergyFlowMapperPanel extends LitElement {
     );
   }
 
-  /** The state classes of the sensors; a sum needs them all equal. */
-  private _sumStateClasses(stats: string[]): Set<string> {
-    return new Set(stats.map((stat) => String(this.hass?.states[stat]?.attributes.state_class)));
-  }
-
-  /**
-   * The rate sensors to add up as well, in the order of `stats`: each
-   * device's power sensor. `rates` is empty unless every member has one;
-   * `missing` are the members without. A source (grid and battery: the sign
-   * depends on the direction; water, gas: no consumer; a solar is never in
-   * a sum) gives no rates (`blockedBySource`).
-   */
-  private _sumRates(stats: string[]): { rates: string[]; missing: string[]; blockedBySource: boolean } {
-    const devices = this.draft;
-    const sources = sourceRows(this.draftSources, this._tab);
-    const rates: string[] = [];
-    const missing: string[] = [];
-    let blockedBySource = false;
-    for (const stat of stats) {
-      if (sources.some((r) => r.stat === stat)) {
-        blockedBySource = true;
-        continue;
-      }
-      const rate = devices.find((d) => d.stat_consumption === stat)?.stat_rate;
-      if (typeof rate === "string" && rate !== "") {
-        // Two devices may share one power sensor: it counts once.
-        if (!rates.includes(rate)) {
-          rates.push(rate);
-        }
-      } else {
-        missing.push(stat);
-      }
-    }
-    return { rates: blockedBySource || missing.length ? [] : rates, missing, blockedBySource };
-  }
-
-  /**
-   * The device a sum may replace: the only device of the sum, when the sum
-   * also has a source. Below the new meter it would count twice. Null
-   * otherwise.
-   */
-  private _sumReplaceable(all: string[]): string | null {
-    const sources = new Set(sourceRows(this.draftSources, this._tab).map((r) => r.stat));
-    const devices = all.filter((stat) => this.draft.some((d) => d.stat_consumption === stat));
-    return devices.length === 1 && all.some((stat) => sources.has(stat)) ? devices[0] : null;
-  }
-
   /** Whether `stat` is the meter of a solar source of the draft. */
   private _isSolarMeter(stat: string): boolean {
-    return this.draftSources.some((s) => s.type === "solar" && s.stat_energy_from === stat);
+    return isSolarMeter(this.draftSources, stat);
   }
 
-  /**
-   * The members whose solar changed in the draft only, so the backend (which
-   * judges the saved settings) would see them otherwise; save first. The
-   * meter of a saved solar source the draft no longer has, and a member
-   * whose inputs hold a solar's meter or power sensor that only the draft has.
-   */
-  private _sumSaveFirst(all: string[]): string[] {
-    const stats = (sources: Source[]) =>
-      sources
-        .filter((s) => s.type === "solar")
-        .flatMap((s) => [s.stat_energy_from, s.stat_rate])
-        .filter((stat): stat is string => typeof stat === "string" && stat !== "");
-    const saved = stats(this._snapshot?.prefs.energy_sources ?? []);
-    const meters = (this._snapshot?.prefs.energy_sources ?? [])
-      .filter((s) => s.type === "solar" && typeof s.stat_energy_from === "string")
-      .map((s) => s.stat_energy_from as string);
-    const draftOnly = stats(this.draftSources).filter((stat) => !saved.includes(stat));
-    const inputs = this._snapshot?.inputs ?? {};
-    return all.filter(
-      (stat) =>
-        (meters.includes(stat) && !this._isSolarMeter(stat)) ||
-        (!this._isSolarMeter(stat) && (inputs[stat] ?? []).some((input) => draftOnly.includes(input))),
-    );
-  }
-
-  /**
-   * Whether the member `stat` is a solar or part of one: a solar source's
-   * meter in the draft, or what the backend judged so (`solar_holds`: made
-   * only of the solar, an inverter of it, a solar term of the setup).
-   */
-  private _isSolarMember(stat: string): boolean {
-    return (
-      this._isSolarMeter(stat) ||
-      (this._snapshot?.solar_holds?.[stat] === "solar" && !this._sumSaveFirst([stat]).length)
-    );
-  }
-
-  /**
-   * The members that hold a solar besides what they count themselves, as the
-   * backend judged them (`solar_holds`, also with unknown signs). The setup's
-   * own gross meters are not among them: they sum like any meter.
-   */
-  private _sumHolders(all: string[]): string[] {
-    const saveFirst = this._sumSaveFirst(all);
-    return all.filter((stat) => this._snapshot?.solar_holds?.[stat] === "holder" && !saveFirst.includes(stat));
-  }
-
-  /**
-   * What makes a sum a gross meter of a circuit with a solar, which only the
-   * guided setup builds: members that are a solar or part of one (`solars`,
-   * never allowed), members that hold a solar and are not marked as gross
-   * meters (`holders`; `grossOk` are the marked ones), and the other members
-   * that are devices. `solar` is the solar source for the setup, if it is
-   * clear. Null when the sum has no solar.
-   */
-  private _sumSolar(
-    all: string[],
-    grossOk: string[] = [],
-  ): { solars: string[]; holders: string[]; devices: string[]; solar?: string } | null {
-    const solars = all.filter((stat) => this._isSolarMember(stat));
-    const held = this._sumHolders(all);
-    const holders = held.filter((stat) => !grossOk.includes(stat));
-    if (solars.length === 0 && holders.length === 0) {
-      return null;
-    }
-    // A marked gross meter holds its own solar already: no setup for it either.
-    const saveFirst = this._sumSaveFirst(all);
-    const devices = all.filter(
-      (stat) =>
-        !solars.includes(stat) &&
-        !held.includes(stat) &&
-        !saveFirst.includes(stat) &&
-        this.draft.some((d) => d.stat_consumption === stat),
-    );
-    const sources = this.draftSources
-      .filter((s) => s.type === "solar" && typeof s.stat_energy_from === "string")
-      .map((s) => s.stat_energy_from as string);
-    const solar = solars.find((stat) => sources.includes(stat)) ?? (sources.length === 1 ? sources[0] : undefined);
-    return { solars, holders, devices, ...(solar ? { solar } : {}) };
+  /** What the sum dialog's checks read: the draft and the last load. */
+  private _sumContext(): SumContext {
+    return {
+      hass: this.hass,
+      t: (key, placeholders) => this._t(key, placeholders),
+      tab: this._tab,
+      kind: this._deviceKind(),
+      devices: this.draft,
+      groups: this._groups,
+      sources: this.draftSources,
+      savedSources: this._snapshot?.prefs.energy_sources ?? [],
+      inputs: this._snapshot?.inputs ?? {},
+      solarHolds: this._snapshot?.solar_holds ?? {},
+      info: (stat) => this._info(stat),
+    };
   }
 
   /** A new sum dialog (or none): nothing checked yet, and late answers are dropped. */
@@ -2455,33 +2300,6 @@ export class EnergyFlowMapperPanel extends LitElement {
     this._sumCheck = { ...check, pending, evidence: { ...check.evidence, ...found } };
   }
 
-  /**
-   * The members that start again at 0 now and then, each with its evidence:
-   * from the check of the members, or, where it found nothing or could not
-   * run, from the check of the last load (`daily_reset`).
-   */
-  private _sumPeriodic(all: string[]): { stat: string; evidence: string }[] {
-    const check = this._sumCheck;
-    const found: { stat: string; evidence: string }[] = [];
-    for (const stat of all) {
-      const evidence = check.evidence[stat];
-      const known = evidence !== undefined && evidence.periodic !== null;
-      if (evidence?.periodic === true) {
-        found.push({ stat, evidence: evidenceText(this.hass, evidence, this._info(stat)?.unit ?? null) });
-      } else if (!known && (evidence !== undefined || check.failed.includes(stat)) && this._info(stat)?.daily_reset) {
-        found.push({ stat, evidence: this._t("evidence_statistics") });
-      }
-    }
-    return found;
-  }
-
-  /** The members the check found nothing about («nicht geprüft»), unless the last load knew. */
-  private _sumUnchecked(all: string[]): string[] {
-    return all.filter(
-      (stat) => this._sumCheck.evidence[stat]?.periodic === null && this._info(stat)?.daily_reset !== true,
-    );
-  }
-
   /** «Kitchen Power» for the meter «Kitchen Energy» (water, gas: «… Flow»). */
   private _sumRateName(name: string): string {
     const flow = this._deviceKind() !== "electricity";
@@ -2491,37 +2309,10 @@ export class EnergyFlowMapperPanel extends LitElement {
   }
 
   /**
-   * What can be added to a sum: devices and source sensors of the tab. Not
-   * the new meter's parent or a device above it (a loop), and not a device
-   * above or below one already in the sum (counted twice).
-   */
-  private _sumOptions(dialog: SumDialog): string[] {
-    const devices = this.draft;
-    const { all } = this._sumMembers(dialog);
-    const parent = this._sumParent(dialog);
-    const inSum = all.filter((stat) => devices.some((d) => d.stat_consumption === stat));
-    const fits = (stat: string) => {
-      const below = subtree(devices, stat);
-      return (
-        !all.includes(stat) &&
-        (parent === null || !below.has(parent)) &&
-        inSum.every((member) => !below.has(member) && !subtree(devices, member).has(stat))
-      );
-    };
-    const options = devices.map((d) => d.stat_consumption).filter(fits);
-    for (const row of sourceRows(this.draftSources, this._tab)) {
-      if (row.role !== "home" && !all.includes(row.stat) && !options.includes(row.stat)) {
-        options.push(row.stat);
-      }
-    }
-    return options;
-  }
-
-  /**
    * Create the sum helper(s) right away, then put the new meter into the
    * draft as one step: at the parent, the group's nested groups and every
    * device of the sum below it (sources stay sources). When the sum replaces
-   * its only device (see `_sumReplaceable`), the new meter takes that
+   * its only device (see `sumReplaceable`), the new meter takes that
    * device's place instead (`_replaceSteps`). A group left empty disappears
    * by itself. Undo takes back the draft; the helper stays.
    */
@@ -2532,16 +2323,17 @@ export class EnergyFlowMapperPanel extends LitElement {
     const name = this._renameValue.trim();
     const devices = this.draft;
     const groups = this._groups;
-    const { all } = this._sumMembers(dialog);
-    const parent = this._sumParent(dialog);
+    const sum = this._sumContext();
+    const { all } = sumMembers(sum, dialog);
+    const parent = sumParent(sum, dialog);
     // A group inside another group: the meter takes its place there.
     const enclosing = dialog.group !== null ? (groups.find((g) => g.id === dialog.group)?.group ?? null) : null;
     const nested = dialog.group !== null ? groups.filter((g) => g.group === dialog.group).map((g) => g.id) : [];
     const following = new Set(nested.flatMap((id) => groupDevices(groups, id)));
     const moves = all.filter((stat) => devices.some((d) => d.stat_consumption === stat) && !following.has(stat));
-    const { rates } = this._sumRates(all);
-    const grossOk = this._sumHolders(all).filter((stat) => dialog.grossOk?.includes(stat));
-    const replacing = dialog.replace === false ? null : this._sumReplaceable(all);
+    const { rates } = sumRates(sum, all);
+    const grossOk = sumHolders(sum, all, sumSaveFirst(sum, all)).filter((stat) => dialog.grossOk?.includes(stat));
+    const replacing = dialog.replace === false ? null : sumReplaceable(sum, all);
     // A group's meter takes the group's place, a free one the device's group.
     const replaceGroup =
       dialog.group !== null ? enclosing : (groups.find((g) => g.members.includes(replacing ?? ""))?.id ?? null);
@@ -2738,7 +2530,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       return open.target.kind === "device" && open.target.stat === stat;
     }
     if (open.kind === "sum") {
-      return this._sumMembers(open).all.includes(stat);
+      return sumMembers(this._sumContext(), open).all.includes(stat);
     }
     return "stat" in open && open.stat === stat;
   }
@@ -4891,27 +4683,28 @@ export class EnergyFlowMapperPanel extends LitElement {
    * disabled Create says why.
    */
   private _renderSum(dialog: SumDialog): TemplateResult {
-    const { fixed, all } = this._sumMembers(dialog);
-    const reasons = new Map(all.map((stat) => [stat, this._sumReason(stat)]));
+    const sum = this._sumContext();
+    const { fixed, all } = sumMembers(sum, dialog);
+    const reasons = new Map(all.map((stat) => [stat, sumReason(sum, stat)]));
     const blocked = [...reasons.values()].some((reason) => reason !== null);
     const grossOk = dialog.grossOk ?? [];
-    const holders = this._sumHolders(all);
-    const saveFirst = this._sumSaveFirst(all);
-    const solar = this._sumSolar(all, grossOk);
-    const mixed = !blocked && solar === null && this._sumStateClasses(all).size > 1;
+    const saveFirst = sumSaveFirst(sum, all);
+    const holders = sumHolders(sum, all, saveFirst);
+    const solar = sumSolar(sum, all, grossOk);
+    const mixed = !blocked && solar === null && sumStateClasses(sum, all).size > 1;
     const name = this._renameValue.trim();
-    const { rates, missing, blockedBySource } = this._sumRates(all);
-    const replaceable = solar === null ? this._sumReplaceable(all) : null;
+    const { rates, missing, blockedBySource } = sumRates(sum, all);
+    const replaceable = solar === null ? sumReplaceable(sum, all) : null;
     const check = this._sumCheck;
     const checked = solar === null;
     const checking = checked && all.some((stat) => !(stat in check.evidence) && !check.failed.includes(stat));
     const failed = checked && all.some((stat) => check.failed.includes(stat));
-    const periodic = checked ? this._sumPeriodic(all) : [];
-    const unchecked = checked ? this._sumUnchecked(all) : [];
+    const periodic = checked ? sumPeriodic(sum, check, all) : [];
+    const unchecked = checked ? sumUnchecked(sum, check, all) : [];
     const kind = this._deviceKind();
     const flow = kind !== "electricity";
     const update = (added: string[], picking: boolean) => this._setSum({ ...dialog, added, picking });
-    const options = dialog.picking ? this._sumOptions(dialog) : [];
+    const options = dialog.picking ? sumOptions(sum, dialog) : [];
     // Every reason the dialog does not show elsewhere.
     const why = this._busy
       ? null
@@ -5094,7 +4887,7 @@ export class EnergyFlowMapperPanel extends LitElement {
    * them out of the group first.
    */
   private _renderSumSolar(
-    solar: NonNullable<ReturnType<EnergyFlowMapperPanel["_sumSolar"]>>,
+    solar: NonNullable<ReturnType<typeof sumSolar>>,
     fixed: string[] = [],
   ): TemplateResult {
     const { solars, holders, devices } = solar;
