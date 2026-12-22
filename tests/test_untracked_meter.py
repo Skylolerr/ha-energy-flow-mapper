@@ -750,10 +750,18 @@ def _garage_below_main(prefs: dict[str, Any]) -> None:
 
 
 async def _sync(
-    hass: HomeAssistant, runtime: Any, prefs: dict[str, Any], *, delete: bool = True
+    hass: HomeAssistant,
+    runtime: Any,
+    prefs: dict[str, Any],
+    *,
+    delete: bool = True,
+    before: dict[str, Any] | None = None,
 ) -> list[str]:
+    """Sync as a write from `before` to `prefs` does (None: as a retry)."""
     async with runtime.lock:
-        failed = await untracked_meter.async_sync(hass, runtime, prefs, delete=delete)
+        failed = await untracked_meter.async_sync(
+            hass, runtime, prefs, delete=delete, before=before
+        )
     await hass.async_block_till_done()
     return failed
 
@@ -881,7 +889,7 @@ async def test_sync_deletes_rest_gone_from_settings(
         {"device_consumption": prefs["device_consumption"]}, None, None, {}
     )
     without = _without(prefs, REST)
-    assert await _sync(hass, runtime, without) == []
+    assert await _sync(hass, runtime, without, before=prefs) == []
     assert hass.config_entries.async_entries("template") == []
     assert hass.states.get(REST) is None
     assert helpers.rests() == []
@@ -919,6 +927,105 @@ async def test_sync_without_delete_keeps_helpers(
     assert status == {"removed_outside": [REST]}
 
 
+async def test_sync_marks_a_rest_seen_in_the_settings_as_saved(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """Any sync that sees the rest in the settings marks it saved, delete or not."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    assert "saved" not in _energy_record(runtime, REST)
+    assert await _sync(hass, runtime, prefs, delete=False) == []
+    assert _energy_record(runtime, REST)["saved"] is True
+    assert _number(hass, REST) == 2.0
+
+
+async def test_sync_keeps_a_saved_rest_removed_outside(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """A later write that did not remove it keeps the helpers; the hint deletes them."""
+    runtime = loaded_entry.runtime_data
+    helpers = runtime.helpers
+    prefs, _ = await _main_rest(hass, runtime)
+    assert await _sync(hass, runtime, prefs, delete=False) == []
+    without = _without(prefs, REST)
+    # Removed on Home Assistant's energy page, then an unrelated panel save.
+    assert await _sync(hass, runtime, without, delete=False) == []
+    assert await _sync(hass, runtime, without, before=without) == []
+    assert helpers.rests() == [REST]
+    assert len(hass.config_entries.async_entries("template")) == 2
+    assert helpers.removed_rests() == []
+    assert untracked_meter.rest_status(runtime, without) == {"removed_outside": [REST]}
+    # A retry knows no `before`: it keeps it too.
+    assert await _sync(hass, runtime, without) == []
+    assert helpers.rests() == [REST]
+
+    async with runtime.lock:
+        await untracked_meter.async_delete_removed_rest(hass, runtime, without, REST)
+    await hass.async_block_till_done()
+    assert helpers.rests() == []
+    assert hass.config_entries.async_entries("template") == []
+    assert [item["stat"] for item in helpers.removed_rests()] == [REST]
+
+
+async def test_sync_keeps_an_unmarked_rest_a_backup_holds(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """A record from before `saved` counts as saved while a backup holds the rest."""
+    runtime = loaded_entry.runtime_data
+    helpers = runtime.helpers
+    prefs, _ = await _main_rest(hass, runtime)
+    await runtime.backups.async_add(
+        {"device_consumption": prefs["device_consumption"]}, None, None, {}
+    )
+    without = _without(prefs, REST)
+    assert await _sync(hass, runtime, without, before=without) == []
+    assert helpers.rests() == [REST]
+    assert "saved" not in _energy_record(runtime, REST)
+
+
+async def test_sync_forgets_an_old_removal_of_a_rest_made_again(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """A new rest with the entity ID of a removed one is no removal begun."""
+    runtime = loaded_entry.runtime_data
+    helpers = runtime.helpers
+    prefs, _ = await _main_rest(hass, runtime)
+    await runtime.backups.async_add(
+        {"device_consumption": prefs["device_consumption"]}, None, None, {}
+    )
+    without = _without(prefs, REST)
+    assert await _sync(hass, runtime, without, before=prefs) == []
+    assert [item["stat"] for item in helpers.removed_rests()] == [REST]
+
+    made = await untracked_meter.async_create_rest(
+        hass, helpers, without, MAIN, "Main rest", "Main rest power"
+    )
+    assert made["entity_id"] == REST
+    again = deepcopy(without)
+    _add_rest(again, made)
+    assert await _sync(hass, runtime, again, before=without) == []
+    assert helpers.removed_rests() == []
+    # Removed outside later, an unrelated save keeps it.
+    assert await _sync(hass, runtime, without, before=without) == []
+    assert helpers.rests() == [REST]
+
+
+@pytest.mark.parametrize("retry", [False, True])
+async def test_sync_deletes_a_rest_that_was_never_saved(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None, retry: bool
+) -> None:
+    """Made for a draft that was discarded, it goes at the next save (or retry)."""
+    runtime = loaded_entry.runtime_data
+    helpers = runtime.helpers
+    prefs, _ = await _main_rest(hass, runtime)
+    without = _without(prefs, REST)
+    assert await _sync(hass, runtime, without, before=None if retry else without) == []
+    assert helpers.rests() == []
+    assert hass.config_entries.async_entries("template") == []
+    # No setting and no backup ever held it: nothing to bring back.
+    assert helpers.removed_rests() == []
+
+
 async def test_sync_second_rest_does_not_count(
     hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
 ) -> None:
@@ -952,8 +1059,8 @@ async def test_sync_second_rest_does_not_count(
 
     # The older one gone, the newer one counts on from where it stopped.
     _meter(hass, MAIN, state="11.0")
-    prefs = _without(prefs, REST)
-    assert await _sync(hass, runtime, prefs) == []
+    before, prefs = prefs, _without(prefs, REST)
+    assert await _sync(hass, runtime, prefs, before=before) == []
     assert _number(hass, newer) == 0.0
     assert _number(hass, str(second["stat_rate"])) == 300.0
     assert untracked_meter.rest_status(runtime, prefs)[newer]["problem"] is None
@@ -1033,7 +1140,7 @@ async def test_sync_recreates_removed_rest(
     await runtime.backups.async_add(
         {"device_consumption": prefs["device_consumption"]}, None, None, {}
     )
-    assert await _sync(hass, runtime, _without(prefs, REST)) == []
+    assert await _sync(hass, runtime, _without(prefs, REST), before=prefs) == []
     assert hass.states.get(REST) is None
     # A new name makes Home Assistant pick another entity ID; it is renamed.
     item = await helpers.async_pop_removed(REST)
@@ -1070,7 +1177,7 @@ async def test_sync_recreated_rest_starts_at_zero_without_recorder(
     await runtime.backups.async_add(
         {"device_consumption": prefs["device_consumption"]}, None, None, {}
     )
-    assert await _sync(hass, runtime, _without(prefs, REST)) == []
+    assert await _sync(hass, runtime, _without(prefs, REST), before=prefs) == []
     # Without delete nothing comes back.
     assert await _sync(hass, runtime, prefs, delete=False) == []
     assert hass.states.get(REST) is None
@@ -1152,7 +1259,7 @@ async def test_sync_recreate_failure_is_undone(
     await runtime.backups.async_add(
         {"device_consumption": prefs["device_consumption"]}, None, None, {}
     )
-    assert await _sync(hass, runtime, _without(prefs, REST)) == []
+    assert await _sync(hass, runtime, _without(prefs, REST), before=prefs) == []
     original = untracked_meter.async_create_template
 
     async def power_fails(*args: Any, **kwargs: Any) -> tuple[str, str]:
@@ -1190,9 +1297,10 @@ async def test_sync_finishes_a_removal_that_failed(
 
     monkeypatch.setattr(hass.config_entries, "async_remove", energy_fails)
     without = _without(prefs, REST)
-    assert await _sync(hass, runtime, without) == [REST]
+    assert await _sync(hass, runtime, without, before=prefs) == [REST]
     assert helpers.rests() == [REST]
     monkeypatch.setattr(hass.config_entries, "async_remove", original)
+    # Begun, the removal is finished even by a sync that knows no `before`.
     assert await _sync(hass, runtime, without) == []
     assert hass.config_entries.async_entries("template") == []
     [item] = helpers.removed_rests()
@@ -1376,7 +1484,7 @@ async def test_sync_deletes_power_helper_not_in_stat_rate(
     assert untracked_meter.rest_status(runtime, prefs)[REST]["power"] is None
 
     # Removed and brought back without a power sensor: no power helper.
-    assert await _sync(hass, runtime, _without(prefs, REST)) == []
+    assert await _sync(hass, runtime, _without(prefs, REST), before=prefs) == []
     assert helpers.removed_rests()[0]["power_entity"] is None
     assert await _sync(hass, runtime, prefs) == []
     assert list(helpers.rest_helpers(REST)) == ["rest_energy"]
@@ -1407,7 +1515,7 @@ async def test_recreate_skips_power_not_in_stat_rate(
     await runtime.backups.async_add(
         {"device_consumption": prefs["device_consumption"]}, None, None, {}
     )
-    assert await _sync(hass, runtime, _without(prefs, REST)) == []
+    assert await _sync(hass, runtime, _without(prefs, REST), before=prefs) == []
     del _device(prefs, REST)["stat_rate"]
     assert await _sync(hass, runtime, prefs) == []
     assert list(helpers.rest_helpers(REST)) == ["rest_energy"]

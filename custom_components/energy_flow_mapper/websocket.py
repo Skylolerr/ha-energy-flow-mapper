@@ -623,8 +623,9 @@ async def _async_write_with_backup(
     already use the new settings. The groups are stored last, so a write that
     Home Assistant refuses leaves them as they were. The result's hash covers
     the preferences and the stored groups as they are afterwards. Then the
-    rest helpers follow the new settings; `rest_failed` names the rest devices
-    that could not, the write stands anyway. The caller holds the runtime's
+    rest helpers follow the new settings (those of rest devices that `old`
+    has and the new settings not are deleted); `rest_failed` names the rest
+    devices that could not, the write stands anyway. The caller holds the runtime's
     lock.
     """
     runtime = _runtime(connection.hass)
@@ -650,20 +651,29 @@ async def _async_write_with_backup(
     return {
         "hash": state_hash(prefs, clean_groups(runtime.groups.groups(), prefs)),
         ATTR_BACKUP_ID: backup_id,
-        "rest_failed": await _async_sync_rests(connection.hass, runtime, prefs),
+        "rest_failed": await _async_sync_rests(
+            connection.hass, runtime, prefs, before=old
+        ),
     }
 
 
 async def _async_sync_rests(
-    hass: HomeAssistant, runtime: EnergyFlowMapperData, prefs: Prefs
+    hass: HomeAssistant,
+    runtime: EnergyFlowMapperData,
+    prefs: Prefs,
+    *,
+    before: Prefs | None = None,
 ) -> list[str]:
-    """Bring the rest helpers in line with `prefs`, deleting what left them.
+    """Bring the rest helpers in line with `prefs`, deleting what a write removed.
 
-    Return the rest devices that failed; never raises: a sync that fails as
-    a whole names every recorded rest device. The caller holds the lock.
+    `before` are the settings before the write (None for a retry): a rest
+    device in them and not in `prefs` is deleted, as is one never saved; one
+    removed outside the panel earlier stays for the panel's hint. Return the
+    rest devices that failed; never raises: a sync that fails as a whole
+    names every recorded rest device. The caller holds the lock.
     """
     try:
-        return await async_sync(hass, runtime, prefs, delete=True)
+        return await async_sync(hass, runtime, prefs, delete=True, before=before)
     except Exception:
         _LOGGER.exception("Updating the rest devices failed")
         return runtime.helpers.rests()

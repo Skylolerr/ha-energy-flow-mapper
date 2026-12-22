@@ -515,8 +515,10 @@ async def _async_sync_rest(  # noqa: PLR0913
 ) -> None:
     """Bring the helpers of the rest device `device` (in `prefs`) in line.
 
-    A power helper counts only while the device's `stat_rate` is it; else it
-    is deleted (`delete`) or switched off.
+    Its energy record is marked `saved` (seen in the settings) and a removal
+    remembered for it is forgotten (it is back with helpers). A power helper
+    counts only while the device's `stat_rate` is it; else it is deleted
+    (`delete`) or switched off.
     """
     helpers = runtime.helpers
     stat = device[STAT]
@@ -524,6 +526,11 @@ async def _async_sync_rest(  # noqa: PLR0913
     made = helpers.rest_helpers(stat)
     energy_id = made["rest_energy"]
     record = helpers.record(energy_id) or {}
+    if not record.get("saved"):
+        await helpers.async_update_record(energy_id, {"saved": True})
+        record["saved"] = True
+    # Remembered from an earlier removal, it would count as one begun.
+    await helpers.async_pop_removed(stat)
     power_id = made.get("rest_power")
     power = helpers.record(power_id) if power_id is not None else None
     stale_power = power is not None and device.get(RATE) != power.get("entity_id")
@@ -584,6 +591,26 @@ def _backup_devices(runtime: EnergyFlowMapperData) -> list[list[Any]]:
         ):
             lists.append(devices)
     return lists
+
+
+def _stats(devices: list[Any]) -> set[str]:
+    """Return the statistics of the devices in `devices`."""
+    return {
+        device[STAT]
+        for device in devices
+        if isinstance(device, dict) and isinstance(device.get(STAT), str)
+    }
+
+
+def _was_saved(runtime: EnergyFlowMapperData, stat: str, backed_up: set[str]) -> bool:
+    """Return True if the rest device `stat` was in the settings once.
+
+    Marked `saved` by a sync; a record from before that mark counts as saved
+    while a backup (`backed_up`: their statistics) holds the device.
+    """
+    helpers = runtime.helpers
+    record = helpers.record(helpers.rest_helpers(stat)["rest_energy"]) or {}
+    return bool(record.get("saved")) or stat in backed_up
 
 
 def _removed_parent(runtime: EnergyFlowMapperData, stat: str) -> str:
@@ -703,23 +730,32 @@ async def async_sync(
     prefs: Prefs,
     *,
     delete: bool,
+    before: Prefs | None = None,
 ) -> list[str]:
     """Bring every recorded rest helper in line with `prefs`; never writes them.
 
-    The caller holds `runtime.lock`. For each rest device: gone from `prefs`,
-    its helpers are deleted and it is remembered for undo (`delete`) or left
-    alone (the panel hints); not the counting rest of its parent, it is
-    unavailable; else its formulas follow the settings, the energy without a
-    step. A power helper that is not the device's `stat_rate` is deleted
-    (`delete`) or unavailable. With `delete` the remembered rest devices back
-    in `prefs` are made again. Remembered ones no backup and no setting refers
-    to are forgotten.
+    The caller holds `runtime.lock`. For each rest device: in `prefs`, it is
+    marked saved; not the counting rest of its parent, it is unavailable;
+    else its formulas follow the settings, the energy without a step. A power
+    helper that is not the device's `stat_rate` is deleted (`delete`) or
+    unavailable. Gone from `prefs`, its helpers are deleted and it is
+    remembered for undo only with `delete` and only if this write removed it
+    (in `before`, the settings before a panel write; None for a retry), it
+    was never saved (made for a draft that was discarded) or its removal was
+    begun; else they are left alone and the panel hints. With `delete` the
+    remembered rest devices back in `prefs` are made again. Remembered ones
+    no backup and no setting refers to are forgotten.
 
     A rest that fails is logged and its stat returned; the others go on.
     """
     helpers = runtime.helpers
     devices = {d[STAT]: d for d in reversed(_devices(prefs))}
     prefs = {**prefs, KEY_DEVICES: _devices(prefs)}
+    removed_now = _stats(_devices(before)) if before is not None else set()
+    removing = {item["stat"] for item in helpers.removed_rests()}
+    backed_up: set[str] = set()
+    for backup_devices in _backup_devices(runtime):
+        backed_up |= _stats(backup_devices)
     failed: list[str] = []
     if delete:
         recorded = set(helpers.rests())
@@ -749,20 +785,17 @@ async def async_sync(
                     counting=counting.get(rest_parent(device)) == stat,
                     delete=delete,
                 )
-            elif delete:
+            elif delete and (
+                stat in removed_now
+                or stat in removing
+                or not _was_saved(runtime, stat, backed_up)
+            ):
                 await _async_remove_rest(hass, runtime, stat)
         except Exception:
             _LOGGER.exception("Rest device %s could not be updated", stat)
             failed.append(stat)
-    keep = set(devices)
-    for backup_devices in _backup_devices(runtime):
-        keep.update(
-            device[STAT]
-            for device in backup_devices
-            if isinstance(device, dict) and isinstance(device.get(STAT), str)
-        )
     try:
-        await helpers.async_prune_removed(keep)
+        await helpers.async_prune_removed(set(devices) | backed_up)
     except Exception:
         _LOGGER.exception("Forgetting removed rest devices failed")
     return failed

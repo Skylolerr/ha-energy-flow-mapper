@@ -4115,21 +4115,58 @@ async def test_save_reports_rest_sync_failure(
     assert response["result"] == {"rest_failed": [REST]}
 
 
-async def test_retry_rest_sync_deletes_what_was_removed_outside(
+async def test_panel_writes_keep_a_rest_removed_outside(
     hass: HomeAssistant,
     hass_ws_client: WebSocketGenerator,
     loaded_entry: MockConfigEntry,
 ) -> None:
-    """Trying again is a sync of the panel: it deletes and remembers for undo."""
+    """An unrelated save and a retry keep its helpers; only the hint deletes them."""
     await _saved_rest(hass, hass_ws_client)
     devices = (await energy_access.async_get_prefs(hass))["device_consumption"]
     await _write_outside(hass, [d for d in devices if d["stat_consumption"] != REST])
+    helpers = loaded_entry.runtime_data.helpers
+
+    result = await _save(
+        hass,
+        hass_ws_client,
+        {"type": "rename", "stat": "sensor.garage_energy", "name": "Garage"},
+    )
+    assert result["rest_failed"] == []
     response = await send(hass_ws_client, hass, type=f"{DOMAIN}/retry_rest_sync")
     assert response["result"] == {"rest_failed": []}
     await hass.async_block_till_done()
-    helpers = loaded_entry.runtime_data.helpers
+    assert helpers.rests() == [REST]
+    assert _number(hass, REST) == 2.0
+    response = await send(hass_ws_client, hass, type=f"{DOMAIN}/get")
+    assert response["result"]["rest"] == {"removed_outside": [REST]}
+
+    response = await send(
+        hass_ws_client, hass, type=f"{DOMAIN}/delete_rest_helpers", stat=REST
+    )
+    assert response["success"], response
+    await hass.async_block_till_done()
     assert helpers.rests() == []
     assert hass.states.get(REST) is None
+
+
+async def test_save_deletes_a_rest_of_a_discarded_draft(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """A rest made for a draft that was never saved goes at the next save."""
+    await _create_rest(hass, hass_ws_client)
+    helpers = loaded_entry.runtime_data.helpers
+    assert helpers.rests() == [REST]
+    result = await _save(
+        hass,
+        hass_ws_client,
+        {"type": "rename", "stat": "sensor.garage_energy", "name": "Garage"},
+    )
+    assert result["rest_failed"] == []
+    assert helpers.rests() == []
+    assert hass.states.get(REST) is None
+    assert hass.config_entries.async_entries("template") == []
 
 
 async def test_card_names_rest_devices(

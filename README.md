@@ -388,8 +388,8 @@ sum meter or a group; its parent no longer shows a separate untracked block.
 **Remove it.** ⋮ on the device → *Remove*, then *Save*: its helpers are deleted. When its
 parent leaves the settings or has no other device below it any more, the panel removes it
 with the next save and says so in the list of changes. If you removed it on Home
-Assistant's energy page, its helpers stay until you click *Delete helpers* in the panel's
-hint. *Undo last save* or restoring a backup brings it back with the same entity IDs.
+Assistant's energy page, its helpers stay: the panel shows a hint with *Delete helpers*,
+and nothing else deletes them, not even a later save. *Undo last save* or restoring a backup brings it back with the same entity IDs.
 
 The sensors are ordinary template helpers under Settings → Helpers. They keep working
 without Energy Flow Mapper, but then nothing updates their formulas any more.

@@ -150,12 +150,18 @@ the draft and the normal save.
   The energy is a difference of lifetime counters, so a new formula gets an `offset` that
   keeps the state where it was; while an input has no number the helper is switched off
   and waits (`runtime.rest_waits`). Only one rest counts per parent
-  (`hierarchy.counting_rests`).
+  (`hierarchy.counting_rests`). A rest it sees in the settings gets `saved: true` in its
+  energy record (an older record without it counts as saved while a backup names it).
+  Remembered ones in `removed_rests` that no setting and no backup names are dropped.
 - **With `delete`** (save, restore, import, `retry_rest_sync`; inside the write lock) a
   rest gone from the settings has its helpers deleted and is remembered in
-  `removed_rests`, and a remembered one back in the settings is recreated with the same
-  entity IDs. A failure never undoes the write; the result's `rest_failed` names the
-  devices. Remembered ones that no setting and no backup names are dropped.
+  `removed_rests` only if this write removed it (it is in `before`, the settings the
+  write started from; a retry passes none), it was never saved (made for a draft that
+  was discarded) or its removal was begun and failed. One removed outside the panel
+  earlier keeps its helpers and stays in `removed_outside` for the panel's hint
+  (`delete_rest_helpers`). A remembered one back in the settings is recreated with the
+  same entity IDs. A failure never undoes the write; the result's `rest_failed` names
+  the devices.
 - **Without `delete`** (setup, waits and the energy update listener, `async_resync`)
   nothing is deleted. `energy_access.async_listen_updates` registers the listener at setup;
   HA awaits it inside its own update and offers no way to remove it, so it only schedules
