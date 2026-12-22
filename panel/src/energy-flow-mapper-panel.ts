@@ -549,12 +549,13 @@ export class EnergyFlowMapperPanel extends LitElement {
   private _draftChecked = false;
   private _validateRequest = 0;
   private _energyRequest = 0;
-  /** Counts sum dialogs opened and dialogs closed; a late answer for an earlier one is dropped. */
+  /**
+   * Counts sum dialogs opened and dialogs closed; a late answer (a member check
+   * or a created sum) for an earlier one is dropped.
+   */
   private _sumSession = 0;
   /** The setup left for a sensor's settings, to open again as it was. */
   private _setupResume: SolarDialog | null = null;
-  /** Counts sum dialogs checked; an answer for an earlier dialog is dropped. */
-  private _sumCheckSession = 0;
   private _toastTimer: ReturnType<typeof setTimeout> | undefined;
   private _fitted = false;
   /** The diagram follows the viewport size until the user zooms or pans. */
@@ -2371,7 +2372,6 @@ export class EnergyFlowMapperPanel extends LitElement {
    * from a device, which is preselected. The name defaults to «<name> Energy».
    */
   _openSum(from: { group: string } | { origin: string }): void {
-    this._sumSession++;
     this._resetSumCheck();
     this._setSum(
       "group" in from
@@ -2592,9 +2592,9 @@ export class EnergyFlowMapperPanel extends LitElement {
     return { solars, holders, devices, ...(solar ? { solar } : {}) };
   }
 
-  /** A new sum dialog: nothing checked yet, and late answers are dropped. */
+  /** A new sum dialog (or none): nothing checked yet, and late answers are dropped. */
   private _resetSumCheck(): void {
-    this._sumCheckSession++;
+    this._sumSession++;
     this._sumCheck = emptySumCheck();
   }
 
@@ -2609,7 +2609,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (!this.hass) {
       return;
     }
-    const session = this._sumCheckSession;
+    const session = this._sumSession;
     this._sumCheck = { ...this._sumCheck, pending: [...this._sumCheck.pending, ...stats] };
     const power: Record<string, string> = {};
     if (this._tab === "electricity") {
@@ -2630,7 +2630,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     } catch {
       result = null;
     }
-    if (session !== this._sumCheckSession) {
+    if (session !== this._sumSession) {
       return;
     }
     const check = this._sumCheck;
@@ -5078,7 +5078,6 @@ export class EnergyFlowMapperPanel extends LitElement {
   }
 
   private _close(): void {
-    this._sumSession++;
     // A sum opened again checks its members again.
     this._resetSumCheck();
     this._dialog = null;
