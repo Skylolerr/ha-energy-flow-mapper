@@ -79,6 +79,9 @@
     "sum_with_solar": {
       "message": "{entity} est un compteur solaire ou en contient un. Un compteur de somme avec une installation solaire nécessite plutôt la configuration guidée « Le solaire alimente ici… »."
     },
+    "sum_member_rest": {
+      "message": "{entity} est la consommation non suivie d’un appareil (un appareil de reste). Il ne peut pas faire partie d’une somme : la somme se compterait elle-même."
+    },
     "sum_failed": {
       "message": "Le compteur de somme n’a pas pu être créé."
     },
@@ -164,7 +167,7 @@
       "message": "Les réglages d’énergie n’ont ni compteur de la maison ni source réseau ou solaire pour calculer la consommation de la maison."
     },
     "rest_external": {
-      "message": "Une entrée est une statistique externe qu’un assistant ne peut pas lire. La consommation non suivie ne peut pas être calculée."
+      "message": "Une entrée est une statistique externe qu’une entrée d’aide ne peut pas lire. La consommation non suivie ne peut pas être calculée."
     },
     "rest_daily": {
       "message": "Un appareil en dessous remet son compteur à zéro chaque jour, la consommation non suivie ne peut donc pas être calculée de façon fiable."
@@ -173,7 +176,7 @@
       "message": "Cet appareil a déjà un appareil de reste."
     },
     "rest_inputs_unavailable": {
-      "message": "Un compteur concerné n’a pas de valeur pour le moment, l’appareil de reste ne peut donc pas démarrer à 0. Réessayez lorsque tous les compteurs fournissent une valeur."
+      "message": "Un compteur concerné n’a pas de valeur pour le moment, l’appareil de reste ne peut donc pas démarrer à 0. Réessaie lorsque tous les compteurs fournissent une valeur."
     },
     "rest_unknown": {
       "message": "Ce n’est pas un appareil de reste créé par Energy Flow Mapper dans les réglages d’énergie enregistrés."
@@ -188,7 +191,7 @@
       "message": "Le nom ne doit pas être vide."
     },
     "rest_not_removed": {
-      "message": "Cet appareil de reste est encore dans les réglages d’énergie, ou il n’a pas été créé par Energy Flow Mapper. Seuls les assistants d’un appareil de reste retiré des réglages d’énergie peuvent être supprimés ici."
+      "message": "Cet appareil de reste est encore dans les réglages d’énergie, ou il n’a pas été créé par Energy Flow Mapper. Seules les entrées d’aide d’un appareil de reste retiré des réglages d’énergie peuvent être supprimés ici."
     }
   },
   "issues": {

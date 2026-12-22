@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from typing import Any, Final, Literal
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
@@ -98,6 +98,21 @@ def check_sum_members(
         raise ServiceValidationError(
             translation_domain=DOMAIN, translation_key="sum_state_classes_differ"
         )
+
+
+def check_no_rest(entity_ids: Iterable[str], rests: Collection[str]) -> None:
+    """Raise when a member is a rest helper (a device's untracked consumption).
+
+    A sum that held one would become the rest device's parent, and the rest
+    would then count the sum minus itself.
+    """
+    for entity_id in entity_ids:
+        if entity_id in rests:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="sum_member_rest",
+                translation_placeholders={"entity": entity_id},
+            )
 
 
 SOLAR: Final = "solar"

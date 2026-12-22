@@ -205,6 +205,15 @@ class CreatedHelpers:
             and isinstance(record.get("stat"), str)
         ]
 
+    def rest_entities(self) -> set[str]:
+        """Return the entities of every recorded rest helper, energy and power."""
+        return {
+            record["entity_id"]
+            for record in self._records.values()
+            if record.get("kind") in ("rest_energy", "rest_power")
+            and isinstance(record.get("entity_id"), str)
+        }
+
     def rest_helpers(self, stat: str) -> dict[str, str]:
         """Return kind -> entry ID of the rest helpers of the device `stat`."""
         return {

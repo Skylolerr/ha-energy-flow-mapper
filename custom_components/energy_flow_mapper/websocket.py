@@ -130,6 +130,7 @@ from .suggestions import event_day, event_hour
 from .sum_meter import (
     SolarHolds,
     async_create_sums,
+    check_no_rest,
     check_no_solar,
     check_rate_members,
     check_sum_members,
@@ -847,6 +848,7 @@ async def websocket_create_sum_meter(
     solar source, or a meter that holds one, is refused: its gross meter is
     built by the guided setup. A gross meter of ours, or a member in
     `gross_ok` (the user says it is a gross meter already), may hold one.
+    A rest helper (energy or power) is refused: the sum would count itself.
     """
     runtime = _runtime(hass)
     kind = DeviceKind(msg[ATTR_KIND])
@@ -857,6 +859,7 @@ async def websocket_create_sum_meter(
     rate_entity_ids = list(dict.fromkeys(msg.get("rate_entity_ids", [])))
     check_sum_members(hass, entity_ids, kind)
     check_rate_members(hass, rate_entity_ids)
+    check_no_rest([*entity_ids, *rate_entity_ids], runtime.helpers.rest_entities())
     prefs = await energy_access.async_get_prefs(hass)
     check_no_solar(
         SolarHolds(hass, prefs, runtime.helpers),

@@ -79,6 +79,9 @@
     "sum_with_solar": {
       "message": "{entity} is a solar meter or holds one. A sum meter with a solar needs the guided setup “Solar feeds in here…” instead."
     },
+    "sum_member_rest": {
+      "message": "{entity} is the untracked consumption of a device (a rest device). It cannot be part of a sum: the sum would count itself."
+    },
     "sum_failed": {
       "message": "The sum meter could not be created."
     },

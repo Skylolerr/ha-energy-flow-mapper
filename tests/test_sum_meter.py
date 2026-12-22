@@ -1189,3 +1189,54 @@ async def test_ws_sum_solar_copying_a_device_keeps_it_solar(
     ]
     assert holds["sensor.plug_copy"] == "solar"
     assert holds["sensor.garage_plus_plug"] == "holder"
+
+
+async def test_ws_create_sum_meter_refuses_rest_helpers(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+) -> None:
+    """A rest helper, energy or power, is no member: the sum would count itself."""
+    helpers = loaded_entry.runtime_data.helpers
+    await helpers.async_add(
+        "rest_energy_entry",
+        {
+            "kind": "rest_energy",
+            "stat": "sensor.coffee_energy",
+            "entity_id": "sensor.coffee_energy",
+        },
+    )
+    await helpers.async_add(
+        "rest_power_entry",
+        {
+            "kind": "rest_power",
+            "stat": "sensor.coffee_energy",
+            "entity_id": "sensor.printer_power",
+        },
+    )
+    assert helpers.rest_entities() == {"sensor.coffee_energy", "sensor.printer_power"}
+    msg = {
+        "type": f"{DOMAIN}/create_sum_meter",
+        "kind": "electricity",
+        "name": "Kitchen energy",
+    }
+    response = await send(
+        hass_ws_client,
+        hass,
+        **msg,
+        entity_ids=["sensor.kitchen_energy", "sensor.coffee_energy"],
+    )
+    assert response["error"]["translation_key"] == "sum_member_rest", response
+    assert response["error"]["translation_placeholders"] == {
+        "entity": "sensor.coffee_energy"
+    }
+    response = await send(
+        hass_ws_client,
+        hass,
+        **msg,
+        entity_ids=["sensor.kitchen_energy"],
+        rate_entity_ids=["sensor.main_power", "sensor.printer_power"],
+    )
+    assert response["error"]["translation_key"] == "sum_member_rest", response
+    # Nothing was created.
+    assert helpers.entries() == ["rest_energy_entry", "rest_power_entry"]

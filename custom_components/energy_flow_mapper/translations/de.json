@@ -79,6 +79,9 @@
     "sum_with_solar": {
       "message": "{entity} ist ein Solarzähler oder enthält einen. Ein Summen-Zähler mit einer Solaranlage braucht stattdessen die geführte Einrichtung «Solar speist hier ein…»."
     },
+    "sum_member_rest": {
+      "message": "{entity} ist der nicht erfasste Verbrauch eines Geräts (ein Restgerät). Es kann nicht Teil einer Summe sein: Die Summe würde sich selbst zählen."
+    },
     "sum_failed": {
       "message": "Der Summen-Zähler konnte nicht erstellt werden."
     },
