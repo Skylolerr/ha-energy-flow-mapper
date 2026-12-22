@@ -19,6 +19,8 @@ from custom_components.energy_flow_mapper.const import DOMAIN
 from custom_components.energy_flow_mapper.template_meter import (
     async_create_template,
     async_update_template,
+    is_switched_off,
+    own_availability,
 )
 
 from .conftest import _meter
@@ -334,3 +336,28 @@ async def test_template_created_unavailable(hass: HomeAssistant) -> None:
     await async_update_template(hass, entry_id, "{{ 3 }}")
     await hass.async_block_till_done()
     assert entry.options["additional_options"] == {"availability": own}
+
+
+async def test_template_switched_on_gets_the_users_availability_back(
+    hass: HomeAssistant,
+) -> None:
+    """Switched off and on, the availability the caller kept comes back."""
+    entry_id, entity_id = await async_create_template(hass, "Rest", "{{ 1 }}", "energy")
+    entry = hass.config_entries.async_get_entry(entry_id)
+    assert entry is not None
+    own = "{{ true }}"
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "additional_options": {"availability": own}}
+    )
+    await hass.async_block_till_done()
+    assert own_availability(hass, entry_id) == own
+    assert not is_switched_off(hass, entry_id)
+    await async_update_template(hass, entry_id, "{{ none }}", available=False)
+    assert is_switched_off(hass, entry_id)
+    assert own_availability(hass, entry_id) is None
+    await async_update_template(hass, entry_id, "{{ 3 }}", availability=own)
+    await hass.async_block_till_done()
+    assert entry.options["additional_options"] == {"availability": own}
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == "3"

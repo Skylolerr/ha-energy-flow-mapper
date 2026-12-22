@@ -25,6 +25,7 @@ from homeassistant.components.recorder.statistics import (
     get_last_short_term_statistics,
     get_last_statistics,
 )
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import (
     Event,
     EventStateChangedData,
@@ -45,6 +46,7 @@ from .daily_reset import async_daily_resetting
 from .hierarchy import (
     HOME,
     KEY_DEVICES,
+    RATE,
     STAT,
     Prefs,
     RestInputs,
@@ -60,7 +62,12 @@ from .solar_setup import (
     _Term,
     _value,
 )
-from .template_meter import async_create_template, async_update_template
+from .template_meter import (
+    async_create_template,
+    async_update_template,
+    is_switched_off,
+    own_availability,
+)
 
 if TYPE_CHECKING:
     from .models import EnergyFlowMapperData
@@ -251,11 +258,14 @@ async def async_add_rest_power(
 
 
 # --- Keeping rest helpers in line ---------------------------------------------
-# The energy record says what the template counts now: `inputs` are its terms,
-# or [] while it is parked at `none` (not counting, or `reason` why the energy
-# cannot be counted). `pending` marks a formula waiting for its inputs to have
-# numbers; it is `none` meanwhile. `last` is the state before it went `none`,
-# where the next formula goes on from.
+# The energy record says what the template counts: `inputs` are its terms, or
+# [] while it is parked (not counting, or `reason` why the energy cannot be
+# counted). `pending` marks a formula waiting for its inputs to have numbers.
+# A parked or pending helper is switched off (`none`, unavailable); whether it
+# is, the helper's own options tell, not the record, so a failed write is done
+# again. `last` is the state it had when it was switched off (None: the
+# recorder's); the next formula goes on from it. `availability` keeps the
+# user's own availability template while the helper is switched off.
 
 
 def _lists(terms: list[Term] | None) -> list[list[Any]]:
@@ -274,9 +284,13 @@ def _number(hass: HomeAssistant, entity_id: str) -> float | None:
         return None
 
 
-def _parked(record: Record) -> bool:
-    """Return True if the template of the record renders `none` now."""
-    return bool(record.get("pending")) or not record.get("inputs")
+def _devices(prefs: Prefs) -> list[dict[str, Any]]:
+    """Return the electricity devices of `prefs` that have a statistic."""
+    return [
+        device
+        for device in prefs.get(KEY_DEVICES) or []
+        if isinstance(device, dict) and isinstance(device.get(STAT), str)
+    ]
 
 
 async def _async_recorded_value(hass: HomeAssistant, entity_id: str) -> float | None:
@@ -299,21 +313,17 @@ async def _async_recorded_value(hass: HomeAssistant, entity_id: str) -> float | 
     return None
 
 
-async def _async_base(hass: HomeAssistant, record: Record) -> float:
-    """Return the state a rewritten formula goes on from.
+async def _async_base(hass: HomeAssistant, record: Record, *, off: bool) -> float:
+    """Return the state a rewritten energy formula goes on from.
 
-    The helper's state while it counts and has a number; else the `last`
-    state before it went `none`; else what the recorder holds (a recreated
-    helper); else 0.
+    Counting, the helper's state; switched off, the `last` state before. Else
+    (no number, or none kept) what the recorder holds, else 0.
     """
-    if not _parked(record):
-        now = _number(hass, record["entity_id"])
-        if now is not None:
-            return now
-    last = record.get("last")
-    if isinstance(last, int | float):
-        return float(last)
-    recorded = await _async_recorded_value(hass, record["entity_id"])
+    entity_id = record["entity_id"]
+    known = record.get("last") if off else _number(hass, entity_id)
+    if isinstance(known, int | float):
+        return float(known)
+    recorded = await _async_recorded_value(hass, entity_id)
     return recorded if recorded is not None else 0.0
 
 
@@ -330,10 +340,24 @@ def async_cancel_rest_waits(runtime: EnergyFlowMapperData) -> None:
     runtime.rest_waits.clear()
 
 
+def _loaded(hass: HomeAssistant, runtime: EnergyFlowMapperData) -> bool:
+    """Return True while the entry of `runtime` is loaded."""
+    return any(
+        entry.state is ConfigEntryState.LOADED
+        and getattr(entry, "runtime_data", None) is runtime
+        for entry in hass.config_entries.async_entries(DOMAIN)
+    )
+
+
 async def _async_resync(hass: HomeAssistant, runtime: EnergyFlowMapperData) -> None:
-    """Sync all rest helpers with the saved settings; never deletes."""
+    """Sync all rest helpers with the saved settings; never deletes.
+
+    Nothing happens once the entry is unloaded.
+    """
     try:
         async with runtime.lock:
+            if not _loaded(hass, runtime):
+                return
             prefs = await energy_access.async_get_prefs(hass)
             await async_sync(hass, runtime, prefs, delete=False)
     except Exception:
@@ -360,25 +384,28 @@ def _async_wait(
     )
 
 
-async def _async_park(
+async def _async_switch_off(
     hass: HomeAssistant,
     helpers: CreatedHelpers,
     entry_id: str,
     record: Record,
-    reason: str | None,
+    changes: dict[str, Any],
 ) -> None:
-    """Make the energy helper `none`; remember the state it goes on from.
+    """Switch a helper off (`none`, unavailable) and save `changes` with it.
 
-    The record is saved first: should the template fail, the next sync goes
-    on from `last` all the same.
+    A helper that was on hands its state over as `last` (energy; None if it
+    has no number, then the recorder's counts) and the user's availability.
+    The record is saved first; a failed write is done again at the next sync,
+    as the helper's options still show it on.
     """
-    changes: dict[str, Any] = {"inputs": [], "pending": False, "reason": reason}
-    parked = _parked(record)
-    if not parked and (now := _number(hass, record["entity_id"])) is not None:
-        changes["last"] = now
+    off = is_switched_off(hass, entry_id)
+    if not off:
+        changes = {**changes, "availability": own_availability(hass, entry_id)}
+        if record.get("kind") == "rest_energy":
+            changes["last"] = _number(hass, record["entity_id"])
     if any(record.get(key) != value for key, value in changes.items()):
         await helpers.async_update_record(entry_id, changes)
-    if not parked:
+    if not off:
         await async_update_template(hass, entry_id, NONE_TEMPLATE, available=False)
 
 
@@ -392,29 +419,33 @@ async def _async_rebase(  # noqa: PLR0913, PLR0917
 ) -> None:
     """Write the energy formula of `terms` so that the state goes on.
 
-    While an input has no number the helper is `none` and waits for it.
+    While an input has no number the helper is switched off and waits for it.
     """
     helpers = runtime.helpers
     value = rest_value(hass, terms, energy=True)
     if value is None:
-        changes: dict[str, Any] = {
-            "inputs": _lists(terms),
-            "pending": True,
-            "reason": None,
-        }
-        parked = _parked(record)
-        if not parked and (now := _number(hass, record["entity_id"])) is not None:
-            changes["last"] = now
-        await helpers.async_update_record(entry_id, changes)
-        if not parked:
-            await async_update_template(hass, entry_id, NONE_TEMPLATE, available=False)
+        changes = {"inputs": _lists(terms), "pending": True, "reason": None}
+        await _async_switch_off(hass, helpers, entry_id, record, changes)
         _async_wait(hass, runtime, stat, terms)
         return
-    offset = round(await _async_base(hass, record) - value, ENERGY_DECIMALS)
-    await async_update_template(hass, entry_id, rest_energy_template(terms, offset))
+    off = is_switched_off(hass, entry_id)
+    offset = round(await _async_base(hass, record, off=off) - value, ENERGY_DECIMALS)
+    await async_update_template(
+        hass,
+        entry_id,
+        rest_energy_template(terms, offset),
+        availability=record.get("availability"),
+    )
     await helpers.async_update_record(
         entry_id,
-        {"inputs": _lists(terms), "offset": offset, "pending": False, "reason": None},
+        {
+            "inputs": _lists(terms),
+            "offset": offset,
+            "pending": False,
+            "reason": None,
+            "last": None,
+            "availability": None,
+        },
     )
 
 
@@ -425,40 +456,80 @@ async def _async_set_power(
     record: Record,
     terms: list[Term] | None,
 ) -> None:
-    """Write the power formula of `terms`, `none` without terms (no offset)."""
-    if record.get("inputs") == _lists(terms):
+    """Write the power formula of `terms`; switched off without terms."""
+    if _power_in_line(hass, entry_id, record, terms):
         return
-    state = rest_power_template(terms) if terms else NONE_TEMPLATE
-    await async_update_template(hass, entry_id, state, available=bool(terms))
-    await helpers.async_update_record(entry_id, {"inputs": _lists(terms)})
-
-
-def _in_line(record: Record, power: Record | None, inputs: RestInputs) -> bool:
-    """Return True if the records count what `inputs` say (nothing to do)."""
-    return (
-        not record.get("pending")
-        and inputs.energy is not None
-        and record.get("inputs") == _lists(inputs.energy)
-        and (power is None or power.get("inputs") == _lists(inputs.power))
+    if not terms:
+        await _async_switch_off(hass, helpers, entry_id, record, {"inputs": []})
+        return
+    await async_update_template(
+        hass,
+        entry_id,
+        rest_power_template(terms),
+        availability=record.get("availability"),
     )
+    await helpers.async_update_record(
+        entry_id, {"inputs": _lists(terms), "availability": None}
+    )
+
+
+def _power_in_line(
+    hass: HomeAssistant, entry_id: str, record: Record, terms: list[Term] | None
+) -> bool:
+    """Return True if the power helper counts `terms` (off without terms)."""
+    return record.get("inputs") == _lists(terms) and is_switched_off(
+        hass, entry_id
+    ) == (not terms)
+
+
+def _energy_in_line(
+    hass: HomeAssistant, entry_id: str, record: Record, terms: list[Term] | None
+) -> bool:
+    """Return True if the energy helper counts `terms`, switched on."""
+    return (
+        terms is not None
+        and not record.get("pending")
+        and record.get("inputs") == _lists(terms)
+        and not is_switched_off(hass, entry_id)
+    )
+
+
+async def _async_remove_helper(
+    hass: HomeAssistant, helpers: CreatedHelpers, entry_id: str
+) -> None:
+    """Delete one of our helpers (if it still exists) and forget it."""
+    if hass.config_entries.async_get_entry(entry_id) is not None:
+        await hass.config_entries.async_remove(entry_id)
+    await helpers.async_discard(entry_id)
 
 
 async def _async_sync_rest(  # noqa: PLR0913
     hass: HomeAssistant,
     runtime: EnergyFlowMapperData,
     prefs: Prefs,
-    stat: str,
-    parent: str,
+    device: dict[str, Any],
     *,
     counting: bool,
+    delete: bool,
 ) -> None:
-    """Bring the helpers of the rest device `stat` (in `prefs`) in line."""
+    """Bring the helpers of the rest device `device` (in `prefs`) in line.
+
+    A power helper counts only while the device's `stat_rate` is it; else it
+    is deleted (`delete`) or switched off.
+    """
     helpers = runtime.helpers
+    stat = device[STAT]
+    parent = rest_parent(device)
     made = helpers.rest_helpers(stat)
     energy_id = made["rest_energy"]
     record = helpers.record(energy_id) or {}
     power_id = made.get("rest_power")
     power = helpers.record(power_id) if power_id is not None else None
+    stale_power = power is not None and device.get(RATE) != power.get("entity_id")
+    if power_id is not None and stale_power and delete:
+        await _async_remove_helper(hass, helpers, power_id)
+        power_id = power = None
+    powered = power is not None and device.get(RATE) == power.get("entity_id")
     if not counting:
         if power_id is not None and power is not None:
             await _async_set_power(hass, helpers, power_id, power, None)
@@ -466,16 +537,34 @@ async def _async_sync_rest(  # noqa: PLR0913
         return
     # The settings alone show most changes; only then are the inputs looked
     # up in the recorder (external statistics, daily resets).
-    if _in_line(record, power, rest_inputs(prefs, parent, helpers.rests())):
+    pure = rest_inputs(prefs, parent, helpers.rests())
+    if _energy_in_line(hass, energy_id, record, pure.energy) and (
+        power_id is None
+        or power is None
+        or _power_in_line(hass, power_id, power, pure.power if powered else None)
+    ):
         return
     inputs = await async_rest_inputs(hass, helpers, prefs, parent)
     if power_id is not None and power is not None:
-        await _async_set_power(hass, helpers, power_id, power, inputs.power)
+        terms = inputs.power if powered else None
+        await _async_set_power(hass, helpers, power_id, power, terms)
     if inputs.energy is None:
         await _async_park(hass, helpers, energy_id, record, inputs.energy_reason)
         return
-    if not _in_line(record, None, inputs):
+    if not _energy_in_line(hass, energy_id, record, inputs.energy):
         await _async_rebase(hass, runtime, stat, energy_id, record, inputs.energy)
+
+
+async def _async_park(
+    hass: HomeAssistant,
+    helpers: CreatedHelpers,
+    entry_id: str,
+    record: Record,
+    reason: str | None,
+) -> None:
+    """Park the energy helper: switched off, nothing booked, nothing waited for."""
+    changes = {"inputs": [], "pending": False, "reason": reason}
+    await _async_switch_off(hass, helpers, entry_id, record, changes)
 
 
 def _title(hass: HomeAssistant, entry_id: str | None) -> str:
@@ -532,12 +621,9 @@ async def _async_remove_rest(
         item["power_name"] = earlier["power_name"]
         item["power_entity"] = earlier["power_entity"]
     await helpers.async_add_removed(item)
-    for entry_id in (power_id, made["rest_energy"]):
-        if entry_id is None:
-            continue
-        if hass.config_entries.async_get_entry(entry_id) is not None:
-            await hass.config_entries.async_remove(entry_id)
-        await helpers.async_discard(entry_id)
+    if power_id is not None:
+        await _async_remove_helper(hass, helpers, power_id)
+    await _async_remove_helper(hass, helpers, made["rest_energy"])
 
 
 def _async_rename(hass: HomeAssistant, entity_id: str, wanted: str) -> str:
@@ -548,13 +634,17 @@ def _async_rename(hass: HomeAssistant, entity_id: str, wanted: str) -> str:
 
 
 async def _async_recreate(
-    hass: HomeAssistant, helpers: CreatedHelpers, item: RemovedRest
+    hass: HomeAssistant,
+    helpers: CreatedHelpers,
+    item: RemovedRest,
+    device: dict[str, Any],
 ) -> None:
     """Make the helpers of a removed rest device again, with its entity IDs.
 
-    They start parked and pending (`none`); the sync then writes the formula
-    that goes on from the recorder's last value. If anything fails, the
-    helpers made so far are removed again and the device stays on the list.
+    They start switched off and pending; the sync then writes the formula
+    that goes on from the recorder's last value. The power helper only comes
+    back while the device's `stat_rate` is it. If anything fails, the helpers
+    made so far are removed again and the device stays on the list.
     """
     made: list[str] = []
     try:
@@ -575,7 +665,10 @@ async def _async_recreate(
                 },
             )
         ]
-        if item["power_entity"] is not None:
+        if (
+            item["power_entity"] is not None
+            and device.get(RATE) == item["power_entity"]
+        ):
             power_name = item["power_name"] or f"{item['name']} power"
             power_id, power_entity = await async_create_template(
                 hass, power_name, NONE_TEMPLATE, "power", available=False
@@ -615,21 +708,26 @@ async def async_sync(
     The caller holds `runtime.lock`. For each rest device: gone from `prefs`,
     its helpers are deleted and it is remembered for undo (`delete`) or left
     alone (the panel hints); not the counting rest of its parent, it is
-    unavailable; else its formulas follow the settings, the energy without a step.
-    With `delete` the remembered rest devices back in `prefs` are made again.
-    Remembered ones no backup and no setting refers to are forgotten.
+    unavailable; else its formulas follow the settings, the energy without a
+    step. A power helper that is not the device's `stat_rate` is deleted
+    (`delete`) or unavailable. With `delete` the remembered rest devices back
+    in `prefs` are made again. Remembered ones no backup and no setting refers
+    to are forgotten.
 
     A rest that fails is logged and its stat returned; the others go on.
     """
     helpers = runtime.helpers
-    devices = {d[STAT]: d for d in reversed(prefs.get(KEY_DEVICES) or [])}
+    devices = {d[STAT]: d for d in reversed(_devices(prefs))}
+    prefs = {**prefs, KEY_DEVICES: _devices(prefs)}
     failed: list[str] = []
     if delete:
         recorded = set(helpers.rests())
         for item in helpers.removed_rests():
-            if item["stat"] in devices and item["stat"] not in recorded:
+            if (device := devices.get(item["stat"])) is not None and (
+                item["stat"] not in recorded
+            ):
                 try:
-                    await _async_recreate(hass, helpers, item)
+                    await _async_recreate(hass, helpers, item, device)
                 except Exception:
                     _LOGGER.exception("Rest device %s could not be made", item["stat"])
                     failed.append(item["stat"])
@@ -642,14 +740,13 @@ async def async_sync(
         device = devices.get(stat)
         try:
             if device is not None:
-                parent = rest_parent(device)
                 await _async_sync_rest(
                     hass,
                     runtime,
                     prefs,
-                    stat,
-                    parent,
-                    counting=counting.get(parent) == stat,
+                    device,
+                    counting=counting.get(rest_parent(device)) == stat,
+                    delete=delete,
                 )
             elif delete:
                 await _async_remove_rest(hass, runtime, stat)
@@ -680,7 +777,8 @@ def rest_status(runtime: EnergyFlowMapperData, prefs: Prefs) -> dict[str, Any]:
     """
     helpers = runtime.helpers
     rests = helpers.rests()
-    devices = {d[STAT]: d for d in reversed(prefs.get(KEY_DEVICES) or [])}
+    devices = {d[STAT]: d for d in reversed(_devices(prefs))}
+    prefs = {**prefs, KEY_DEVICES: _devices(prefs)}
     counting = counting_rests(prefs, rests)
     status: dict[str, Any] = {}
     removed: list[str] = []
