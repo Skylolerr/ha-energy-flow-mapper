@@ -6,12 +6,20 @@ from typing import Any
 
 import pytest
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType, InvalidData, UnknownFlow
+from homeassistant.data_entry_flow import (
+    FlowResultType,
+    InvalidData,
+    UnknownFlow,
+    UnknownHandler,
+)
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.energy_flow_mapper import _flow
 from custom_components.energy_flow_mapper.const import DOMAIN
-from custom_components.energy_flow_mapper.template_meter import async_create_template
+from custom_components.energy_flow_mapper.template_meter import (
+    async_create_template,
+    async_update_template,
+)
 
 from .conftest import _meter
 
@@ -163,3 +171,111 @@ async def test_missing_entity_removes_the_helper(
         await async_create_template(hass, "x", "{{ 1 }}", "energy")
     assert err.value.translation_key == "template_failed"
     _no_template_left(hass)
+
+
+async def test_update_template_changes_state(hass: HomeAssistant) -> None:
+    """A rewritten formula renders at once; ID, unit and classes stay."""
+    entry_id, entity_id = await async_create_template(
+        hass, "Rest", "{{ 1.5 }}", "energy"
+    )
+    await hass.async_block_till_done()
+    before = hass.states.get(entity_id)
+    assert before is not None
+    assert before.state == "1.5"
+
+    await async_update_template(hass, entry_id, "{{ 2.5 }}")
+    await hass.async_block_till_done()
+
+    entry = hass.config_entries.async_get_entry(entry_id)
+    assert entry is not None
+    assert entry.title == "Rest"
+    assert entry.options["state"] == "{{ 2.5 }}"
+    assert entry.options["state_class"] == "total"
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == "2.5"
+    assert state.attributes["unit_of_measurement"] == "kWh"
+    assert state.attributes["device_class"] == "energy"
+    assert state.attributes["state_class"] == "total"
+    assert hass.config_entries.options.async_progress() == []
+
+
+async def test_update_template_keeps_power_options(hass: HomeAssistant) -> None:
+    """The options of a power helper survive a rewrite."""
+    entry_id, entity_id = await async_create_template(hass, "P", "{{ 5 }}", "power")
+    await hass.async_block_till_done()
+    await async_update_template(hass, entry_id, "{{ 7 }}")
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == "7"
+    assert state.attributes["unit_of_measurement"] == "W"
+    assert state.attributes["device_class"] == "power"
+    assert state.attributes["state_class"] == "measurement"
+
+
+async def test_update_template_unknown_entry_raises(hass: HomeAssistant) -> None:
+    """An entry that does not exist ends in `template_failed`."""
+    with pytest.raises(HomeAssistantError) as err:
+        await async_update_template(hass, "nope", "{{ 2 }}")
+    assert err.value.translation_domain == DOMAIN
+    assert err.value.translation_key == "template_failed"
+
+
+async def test_update_template_invalid_template_raises(hass: HomeAssistant) -> None:
+    """A formula HA cannot parse is refused and the helper stays as it was."""
+    entry_id, _ = await async_create_template(hass, "Rest", "{{ 1 }}", "energy")
+    await hass.async_block_till_done()
+    with pytest.raises(HomeAssistantError) as err:
+        await async_update_template(hass, entry_id, "{{ 2 +")
+    assert err.value.translation_key == "template_failed"
+    entry = hass.config_entries.async_get_entry(entry_id)
+    assert entry is not None
+    assert entry.options["state"] == "{{ 1 }}"
+    assert hass.config_entries.options.async_progress() == []
+
+
+async def test_update_template_unknown_handler_raises(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A helper whose options flow cannot start ends in `template_failed`."""
+    entry_id, _ = await async_create_template(hass, "Rest", "{{ 1 }}", "energy")
+
+    async def unknown(handler: str, **kwargs: Any) -> Any:
+        raise UnknownHandler
+
+    monkeypatch.setattr(hass.config_entries.options, "async_init", unknown)
+    with pytest.raises(HomeAssistantError) as err:
+        await async_update_template(hass, entry_id, "{{ 2 }}")
+    assert err.value.translation_key == "template_failed"
+
+
+async def test_update_template_not_a_form_raises(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An options flow that does not show a form ends in `template_failed`."""
+    entry_id, _ = await async_create_template(hass, "Rest", "{{ 1 }}", "energy")
+
+    async def abort(handler: str, **kwargs: Any) -> Any:
+        return {"type": FlowResultType.ABORT, "flow_id": "x"}
+
+    monkeypatch.setattr(hass.config_entries.options, "async_init", abort)
+    with pytest.raises(HomeAssistantError) as err:
+        await async_update_template(hass, entry_id, "{{ 2 }}")
+    assert err.value.translation_key == "template_failed"
+
+
+async def test_update_template_not_created_raises(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A last step that does not finish the flow ends in `template_failed`."""
+    entry_id, _ = await async_create_template(hass, "Rest", "{{ 1 }}", "energy")
+
+    async def again(flow_id: str, user_input: Any = None) -> dict[str, Any]:
+        return {"type": FlowResultType.FORM, "flow_id": flow_id}
+
+    monkeypatch.setattr(hass.config_entries.options, "async_configure", again)
+    with pytest.raises(HomeAssistantError) as err:
+        await async_update_template(hass, entry_id, "{{ 2 }}")
+    assert err.value.translation_key == "template_failed"
+    assert hass.config_entries.options.async_progress() == []

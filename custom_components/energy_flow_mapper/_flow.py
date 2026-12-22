@@ -14,13 +14,14 @@ from contextlib import suppress
 from typing import Any
 
 import probatio as vol
-from homeassistant.config_entries import SOURCE_USER
+from homeassistant.config_entries import SOURCE_USER, UnknownEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import (
     FlowManager,
     FlowResultType,
     InvalidData,
     UnknownFlow,
+    UnknownHandler,
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -63,6 +64,43 @@ async def _run(
         _abort(manager, result.get("flow_id", ""))
         raise error()
     return result
+
+
+async def async_change_helper_options(
+    hass: HomeAssistant,
+    entry_id: str,
+    changes: dict[str, Any],
+    error: Callable[[], HomeAssistantError],
+) -> None:
+    """Change options of an existing helper through its options flow.
+
+    Every option the helper has now stays; `changes` replace single ones.
+    The form's own fields are the ones sent back, so this works with the
+    options form of any Home Assistant release. A helper that does not exist
+    (or has no options flow) and refused input end in `error()`.
+    """
+    options = hass.config_entries.options
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None:
+        raise error()
+    try:
+        started = await options.async_init(entry_id)
+    except (UnknownEntry, UnknownHandler) as err:
+        raise error() from err
+    if started["type"] is not FlowResultType.FORM:
+        _abort(options, started.get("flow_id", ""))
+        raise error()
+    schema = started["data_schema"]
+    fields = {str(key) for key in schema.schema} if schema is not None else set()
+    user_input = {
+        key: value
+        for key, value in {**entry.options, **changes}.items()
+        if key in fields
+    }
+    result = await _configure(options, started["flow_id"], user_input, error)
+    if result["type"] is not FlowResultType.CREATE_ENTRY:
+        _abort(options, result.get("flow_id", ""))
+        raise error()
 
 
 async def async_run_helper_flow(

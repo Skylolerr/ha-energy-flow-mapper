@@ -21,7 +21,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from ._flow import async_run_helper_flow
+from ._flow import async_change_helper_options, async_run_helper_flow
 from .const import DOMAIN
 
 TEMPLATE_DOMAIN = "template"
@@ -76,3 +76,13 @@ async def async_create_template(
         ],
         _failed,
     )
+
+
+async def async_update_template(hass: HomeAssistant, entry_id: str, state: str) -> None:
+    """Rewrite the formula of a template helper; all other options stay.
+
+    Runs the helper's options flow, so the entry reloads and the entity keeps
+    its ID, unit, device class and state class. Anything that fails raises
+    `template_failed`.
+    """
+    await async_change_helper_options(hass, entry_id, {CONF_STATE: state}, _failed)
