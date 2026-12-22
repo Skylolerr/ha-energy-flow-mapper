@@ -1,6 +1,16 @@
 import { formatNumber, localize } from "./localize";
 import type { HomeAssistant, StatsEvidence } from "./types";
 
+/** What is known of a meter that was not checked (or the check gave nothing). */
+export const NO_EVIDENCE: StatsEvidence = {
+  periodic: null,
+  certain: false,
+  reason: null,
+  drops: [],
+  went_negative: false,
+  series: [],
+};
+
 /** The user's language for dates, as `localize` picks it. */
 function language(hass: HomeAssistant | undefined): string {
   return hass?.locale.language || (typeof document === "undefined" ? "" : document.documentElement.lang) || "en";

@@ -1,6 +1,6 @@
 import { html, LitElement, nothing, svg, type TemplateResult } from "lit";
 
-import { evidenceText, inputEvidenceText } from "./evidence";
+import { evidenceText, inputEvidenceText, NO_EVIDENCE } from "./evidence";
 import { errorText, formatPower, hasKey, type StringKey } from "./localize";
 import type {
   Change,
@@ -84,15 +84,6 @@ interface Refused {
 }
 
 const REFUSED_WHY = new Set(["used", "not_power", "ours"]);
-
-const NO_EVIDENCE: StatsEvidence = {
-  periodic: null,
-  certain: false,
-  reason: null,
-  drops: [],
-  went_negative: false,
-  series: [],
-};
 
 /** Ids are unique per panel: one setup is open at a time. */
 const WHY_ID = "solar-setup-why";

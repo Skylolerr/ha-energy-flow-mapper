@@ -45,7 +45,7 @@ import {
   newGroupId,
 } from "./groups";
 import { icon, typeIcon, typePath } from "./icons";
-import { evidenceText, formatDay, formatDayTime } from "./evidence";
+import { evidenceText, formatDay, formatDayTime, NO_EVIDENCE } from "./evidence";
 import "./solar-setup";
 import type { SolarCreatedDetail, SolarSetupContext, SolarSetupState } from "./solar-setup";
 import {
@@ -2639,15 +2639,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       this._sumCheck = { ...check, pending, failed: [...check.failed, ...stats] };
       return;
     }
-    const none: StatsEvidence = {
-      periodic: null,
-      certain: false,
-      reason: null,
-      drops: [],
-      went_negative: false,
-      series: [],
-    };
-    const found = Object.fromEntries(stats.map((stat) => [stat, result.evidence?.[stat] ?? none]));
+    const found = Object.fromEntries(stats.map((stat) => [stat, result.evidence?.[stat] ?? NO_EVIDENCE]));
     this._sumCheck = { ...check, pending, evidence: { ...check.evidence, ...found } };
   }
 
