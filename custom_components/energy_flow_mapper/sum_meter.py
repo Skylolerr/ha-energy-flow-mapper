@@ -347,22 +347,6 @@ async def async_create_sum(
     )
 
 
-async def _async_undo(
-    hass: HomeAssistant, helpers: CreatedHelpers, entry_ids: list[str]
-) -> None:
-    """Remove the sums of a failed request again and forget them.
-
-    Each one on its own: one that cannot be removed is logged and kept (with
-    its record), the others are still removed.
-    """
-    for entry_id in entry_ids:
-        try:
-            await hass.config_entries.async_remove(entry_id)
-            await helpers.async_discard(entry_id)
-        except Exception:
-            _LOGGER.exception("Sum helper %s could not be removed", entry_id)
-
-
 async def async_create_sums(  # noqa: PLR0913
     hass: HomeAssistant,
     helpers: CreatedHelpers,
@@ -392,6 +376,6 @@ async def async_create_sums(  # noqa: PLR0913
             made.append(rate_entry_id)
             await helpers.async_add(rate_entry_id)
     except Exception, asyncio.CancelledError:
-        await asyncio.shield(_async_undo(hass, helpers, made))
+        await asyncio.shield(helpers.async_undo(hass, made))
         raise
     return entity_id, stat_rate

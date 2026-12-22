@@ -1281,26 +1281,6 @@ async def async_plan(
 # --- Create ------------------------------------------------------------------
 
 
-async def _async_undo(
-    hass: HomeAssistant, helpers: CreatedHelpers, entry_ids: list[str]
-) -> None:
-    """Remove and forget the helpers, newest first; log what fails.
-
-    Every helper is tried, so one failure leaves no others behind. A helper
-    that cannot be removed stays recorded: it still exists and was made here.
-    """
-    for entry_id in reversed(entry_ids):
-        try:
-            await hass.config_entries.async_remove(entry_id)
-        except Exception:
-            _LOGGER.exception("Removing the helper %s again failed", entry_id)
-            continue
-        try:
-            await helpers.async_discard(entry_id)
-        except Exception:
-            _LOGGER.exception("Forgetting the helper %s failed", entry_id)
-
-
 def _check_offset(plan: Plan, offset: float) -> int:
     """Return the previewed offset if it is still enough, else refuse.
 
@@ -1413,7 +1393,7 @@ async def async_create(
         )
     except Exception, asyncio.CancelledError:
         # Nobody uses them yet; a retry would meet them.
-        await asyncio.shield(_async_undo(hass, helpers, created))
+        await asyncio.shield(helpers.async_undo(hass, created))
         raise
     return gross, stat_rate
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from typing import Any, TypedDict
 
@@ -15,6 +16,8 @@ from .const import (
     HELPERS_STORAGE_MINOR_VERSION,
     HELPERS_STORAGE_VERSION,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 type Record = dict[str, Any]
 
@@ -160,6 +163,23 @@ class CreatedHelpers:
             await self._save_records()
         if listed:
             await self._save_entries()
+
+    async def async_undo(self, hass: HomeAssistant, entry_ids: list[str]) -> None:
+        """Remove helpers made by a failed request again, newest first.
+
+        Every helper is tried, so one failure leaves no others behind. A helper
+        that cannot be removed stays recorded: it still exists and was made here.
+        """
+        for entry_id in reversed(entry_ids):
+            try:
+                await hass.config_entries.async_remove(entry_id)
+            except Exception:
+                _LOGGER.exception("Helper %s could not be removed", entry_id)
+                continue
+            try:
+                await self.async_discard(entry_id)
+            except Exception:
+                _LOGGER.exception("Forgetting the helper %s failed", entry_id)
 
     async def async_remove(self) -> None:
         """Delete both files, the helpers file first; the helpers themselves stay."""
