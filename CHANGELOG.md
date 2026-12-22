@@ -20,6 +20,12 @@ and Home Assistant show when they offer the update.
   and the panel removes it when it is no longer needed. Its sensors cannot be members of a
   sum meter, which would count itself. Electricity only.
 
+### 🐛 Fixed
+
+- **External statistics in the card:** a device that is an external statistic (for example
+  from a utility portal) no longer makes the card fail when Home Assistant's recorder has not
+  cached that statistic yet.
+
 ## [0.13.1] - 2026-12-19
 
 > **Highlight:** small fixes – Ctrl+Z no longer reaches into Home Assistant's dialogs, a
