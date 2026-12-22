@@ -13,11 +13,15 @@ from typing import Any
 import pytest
 from homeassistant.components.recorder.db_schema import RecorderRuns, States
 from homeassistant.components.recorder.models import StatisticMeanType
-from homeassistant.components.recorder.statistics import async_import_statistics
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    async_import_statistics,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.recorder import get_instance, session_scope
 from homeassistant.util import dt as dt_util
 
+from custom_components.energy_flow_mapper.candidates import async_external_statistics
 from custom_components.energy_flow_mapper.stats_probe import (
     async_probe,
     read_downtimes,
@@ -149,3 +153,30 @@ async def test_read_downtimes_survives_a_changed_recorder(
         read_downtimes, hass, dt_util.utcnow().timestamp() - 3600
     )
     assert found is None
+
+
+async def test_external_statistics_by_id_with_the_recorder(
+    recorder_mock: Any, hass: HomeAssistant
+) -> None:
+    """IDs the recorder's cache does not hold are looked up without an error."""
+    end = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    metadata: dict[str, Any] = {
+        "mean_type": StatisticMeanType.NONE,
+        "has_sum": True,
+        "name": "Portal used",
+        "source": "portal",
+        "statistic_id": "portal:used",
+        "unit_class": "energy",
+        "unit_of_measurement": "kWh",
+    }
+    async_add_external_statistics(
+        hass,
+        metadata,
+        [{"start": end - timedelta(hours=1), "state": 1.0, "sum": 1.0}],
+    )
+    await async_wait_recording_done(hass)
+    found = await async_external_statistics(
+        hass, {"portal:used", "portal:unknown", "sensor.unknown"}
+    )
+    assert list(found) == ["portal:used"]
+    assert await async_external_statistics(hass, {"portal:unknown"}) == {}

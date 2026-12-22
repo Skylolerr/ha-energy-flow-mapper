@@ -473,11 +473,18 @@ async def async_external_statistics(
         statistic_ids is not None and not statistic_ids
     ):
         return {}
-    statistics = await async_list_statistic_ids(
-        hass,
-        statistic_type="sum",
-        **({} if statistic_ids is None else {"statistic_ids": set(statistic_ids)}),
-    )
+    if statistic_ids is None:
+        statistics = await async_list_statistic_ids(hass, statistic_type="sum")
+    else:
+        # The recorder refuses a type together with IDs (once an ID is not in
+        # its cache), so the sum is checked here.
+        statistics = [
+            meta
+            for meta in await async_list_statistic_ids(
+                hass, statistic_ids=set(statistic_ids)
+            )
+            if meta.get("has_sum")
+        ]
     return {
         meta["statistic_id"]: meta
         for meta in statistics

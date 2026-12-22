@@ -441,6 +441,38 @@ async def test_external_statistics(
     assert info["portal:used"]["device_class"] == "energy"
 
 
+async def test_external_statistics_by_id_ask_for_no_type(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Looked up by ID, the type is not asked for: the recorder refuses both.
+
+    It raises when the IDs are not all in its cache; the sum is checked from
+    the answer instead.
+    """
+    calls: list[dict[str, Any]] = []
+
+    async def fake_list(hass: HomeAssistant, **kwargs: Any) -> list[dict[str, Any]]:
+        calls.append(kwargs)
+        if "statistic_ids" in kwargs and "statistic_type" in kwargs:
+            raise ValueError(
+                "Providing statistic_type and statistic_source is mutually"
+                " exclusive of statistic_ids"
+            )
+        return [
+            {**meta, "has_sum": meta["statistic_id"] != "portal:gas"}
+            for meta in EXTERNAL
+        ]
+
+    monkeypatch.setattr(candidates_module, "async_list_statistic_ids", fake_list)
+    hass.config.components.add("recorder")
+    external = await async_external_statistics(
+        hass, ["portal:import", "portal:gas", "portal:used"]
+    )
+    assert calls == [{"statistic_ids": {"portal:import", "portal:gas", "portal:used"}}]
+    # A statistic without a sum (only a mean) is no meter.
+    assert list(external) == ["portal:import", "portal:used"]
+
+
 async def test_mark_created(hass: HomeAssistant) -> None:
     """Entities of helpers created by the panel are flagged."""
     helper = MockConfigEntry(domain="integration", entry_id="helper")

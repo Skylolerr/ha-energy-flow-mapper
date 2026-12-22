@@ -13,6 +13,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.template import Template
 from homeassistant.util import dt as dt_util
 
+from custom_components.energy_flow_mapper import candidates as candidates_module
 from custom_components.energy_flow_mapper import (
     energy_access,
     solar_setup,
@@ -373,6 +374,44 @@ async def test_ws_create_rest_device_home(
     assert record is not None
     assert record["inputs"][0][1] in (1, -1)
     assert ["sensor.main_energy", -1] in record["inputs"]
+
+
+async def test_ws_create_rest_device_home_with_a_recorder(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its inputs are entities: no external statistic is looked up for them.
+
+    The recorder refuses a lookup by ID with a type when its cache misses an
+    ID; the rest of Home has many inputs, so that crashed the create.
+    """
+
+    async def fake_list(hass: HomeAssistant, **kwargs: Any) -> list[dict[str, Any]]:
+        if "statistic_ids" in kwargs and "statistic_type" in kwargs:
+            raise ValueError("mutually exclusive of statistic_ids")
+        return []
+
+    async def no_daily(*args: Any, **kwargs: Any) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(candidates_module, "async_list_statistic_ids", fake_list)
+    monkeypatch.setattr(untracked_meter, "async_daily_resetting", no_daily)
+    hass.config.components.add("recorder")
+    response = await send(
+        hass_ws_client,
+        hass,
+        type=f"{DOMAIN}/create_rest_device",
+        parent="home",
+        name="Home rest",
+        power_name="Home rest power",
+    )
+    assert response["success"], response
+    assert loaded_entry.runtime_data.helpers.rests() == [
+        response["result"]["entity_id"]
+    ]
 
 
 @pytest.mark.parametrize(

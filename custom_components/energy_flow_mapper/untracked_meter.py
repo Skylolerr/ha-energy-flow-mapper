@@ -154,7 +154,11 @@ async def async_rest_inputs(
     # no power sensor.
     if not all(valid_entity_id(stat) for stat, _ in first.energy):
         return RestInputs(None, None, "external", "external")
-    external = await async_external_statistics(hass, [stat for stat, _ in first.energy])
+    # Only what is no entity can be an external statistic (as the other
+    # callers look them up); here that is nothing, so no lookup is needed.
+    external = await async_external_statistics(
+        hass, [stat for stat, _ in first.energy if not valid_entity_id(stat)]
+    )
     daily = await async_daily_resetting(hass, [stat for stat, _ in first.energy])
     final = rest_inputs(prefs, parent, rests, external=set(external), daily=daily)
     if final.power is not None and not all(valid_entity_id(r) for r, _ in final.power):
