@@ -171,71 +171,68 @@ def _event(parse: Callable[[str], object | None]) -> Callable[[str], str]:
 # Every card asks every minute; HA's check of the energy dashboard runs at most
 # once a minute for all of them.
 CARD_VALIDATION_SECONDS = 60
+
+
+def _change(
+    change_type: str, fields: dict[Any, Any], *, kind: bool = True
+) -> vol.Schema:
+    """Return the schema of one draft change: its type, its fields and the list kind."""
+    return vol.Schema(
+        {vol.Required("type"): change_type, **fields}
+        | ({_KIND: _KINDS} if kind else {})
+    )
+
+
 CHANGE_SCHEMA = cv.key_value_schemas(
     "type",
     {
-        ChangeType.ADD.value: vol.Schema(
+        ChangeType.ADD.value: _change(
+            ChangeType.ADD.value,
             {
-                vol.Required("type"): ChangeType.ADD.value,
                 vol.Required("stat"): str,
                 vol.Optional("parent"): _OPTIONAL_TEXT,
                 vol.Optional("name"): _OPTIONAL_TEXT,
                 vol.Optional("stat_rate"): _OPTIONAL_TEXT,
-                _KIND: _KINDS,
-            }
+            },
         ),
-        ChangeType.MOVE.value: vol.Schema(
-            {
-                vol.Required("type"): ChangeType.MOVE.value,
-                vol.Required("stat"): str,
-                vol.Required("parent"): _OPTIONAL_TEXT,
-                _KIND: _KINDS,
-            }
+        ChangeType.MOVE.value: _change(
+            ChangeType.MOVE.value,
+            {vol.Required("stat"): str, vol.Required("parent"): _OPTIONAL_TEXT},
         ),
-        ChangeType.RENAME.value: vol.Schema(
-            {
-                vol.Required("type"): ChangeType.RENAME.value,
-                vol.Required("stat"): str,
-                vol.Required("name"): _OPTIONAL_TEXT,
-                _KIND: _KINDS,
-            }
+        ChangeType.RENAME.value: _change(
+            ChangeType.RENAME.value,
+            {vol.Required("stat"): str, vol.Required("name"): _OPTIONAL_TEXT},
         ),
-        ChangeType.SET_RATE.value: vol.Schema(
-            {
-                vol.Required("type"): ChangeType.SET_RATE.value,
-                vol.Required("stat"): str,
-                vol.Required("stat_rate"): _OPTIONAL_TEXT,
-                _KIND: _KINDS,
-            }
+        ChangeType.SET_RATE.value: _change(
+            ChangeType.SET_RATE.value,
+            {vol.Required("stat"): str, vol.Required("stat_rate"): _OPTIONAL_TEXT},
         ),
-        ChangeType.REMOVE.value: vol.Schema(
-            {
-                vol.Required("type"): ChangeType.REMOVE.value,
-                vol.Required("stat"): str,
-                _KIND: _KINDS,
-            }
+        ChangeType.REMOVE.value: _change(
+            ChangeType.REMOVE.value, {vol.Required("stat"): str}
         ),
-        ChangeType.ASSIGN_SOURCE.value: vol.Schema(
+        ChangeType.ASSIGN_SOURCE.value: _change(
+            ChangeType.ASSIGN_SOURCE.value,
             {
-                vol.Required("type"): ChangeType.ASSIGN_SOURCE.value,
                 vol.Required("role"): vol.In([role.value for role in AssignRole]),
                 vol.Required("stat"): str,
                 vol.Optional("stat_to"): str,
                 vol.Optional("replace"): _OPTIONAL_TEXT,
-            }
+            },
+            kind=False,
         ),
-        ChangeType.UNASSIGN_SOURCE.value: vol.Schema(
+        ChangeType.UNASSIGN_SOURCE.value: _change(
+            ChangeType.UNASSIGN_SOURCE.value,
             {
-                vol.Required("type"): ChangeType.UNASSIGN_SOURCE.value,
                 vol.Required("stat"): str,
                 # The role the panel removes; a home meter may share the grid
                 # import's statistic. Without it, a non-home source is preferred.
                 vol.Optional("role"): vol.In(list(SOURCE_ROLE_NAMES)),
-            }
+            },
+            kind=False,
         ),
-        ChangeType.SET_SOURCE_RATE.value: vol.Schema(
+        ChangeType.SET_SOURCE_RATE.value: _change(
+            ChangeType.SET_SOURCE_RATE.value,
             {
-                vol.Required("type"): ChangeType.SET_SOURCE_RATE.value,
                 vol.Required("stat"): str,
                 vol.Required("role"): vol.In(list(SOURCE_ROLE_NAMES)),
                 vol.Optional("stat_rate"): _OPTIONAL_TEXT,
@@ -249,59 +246,43 @@ CHANGE_SCHEMA = cv.key_value_schemas(
                         vol.Required("stat_rate_to"): str,
                     },
                 ),
-            }
+            },
+            kind=False,
         ),
-        ChangeType.USE_AS_HOME_METER.value: vol.Schema(
-            {
-                vol.Required("type"): ChangeType.USE_AS_HOME_METER.value,
-                vol.Required("stat"): str,
-            }
+        ChangeType.USE_AS_HOME_METER.value: _change(
+            ChangeType.USE_AS_HOME_METER.value, {vol.Required("stat"): str}, kind=False
         ),
-        "create_group": vol.Schema(
+        "create_group": _change(
+            "create_group",
             {
-                vol.Required("type"): "create_group",
                 vol.Required("id"): str,
                 vol.Required("name"): str,
                 vol.Required("parent"): _OPTIONAL_TEXT,
                 vol.Optional("group"): _OPTIONAL_TEXT,
                 vol.Required("members"): [str],
                 vol.Required("groups"): [str],
-                _KIND: _KINDS,
-            }
+            },
         ),
-        "rename_group": vol.Schema(
-            {
-                vol.Required("type"): "rename_group",
-                vol.Required("id"): str,
-                vol.Required("name"): str,
-                _KIND: _KINDS,
-            }
+        "rename_group": _change(
+            "rename_group", {vol.Required("id"): str, vol.Required("name"): str}
         ),
         # Exactly one of `stat` and `group_id`; `apply_all` checks that.
-        "set_group": vol.Schema(
+        "set_group": _change(
+            "set_group",
             {
-                vol.Required("type"): "set_group",
                 vol.Optional("stat"): str,
                 vol.Optional("group_id"): str,
                 vol.Required("group"): _OPTIONAL_TEXT,
-                _KIND: _KINDS,
-            }
+            },
         ),
-        "dissolve_group": vol.Schema(
+        "dissolve_group": _change("dissolve_group", {vol.Required("id"): str}),
+        "move_group": _change(
+            "move_group",
             {
-                vol.Required("type"): "dissolve_group",
-                vol.Required("id"): str,
-                _KIND: _KINDS,
-            }
-        ),
-        "move_group": vol.Schema(
-            {
-                vol.Required("type"): "move_group",
                 vol.Required("id"): str,
                 vol.Required("parent"): _OPTIONAL_TEXT,
                 vol.Optional("group"): _OPTIONAL_TEXT,
-                _KIND: _KINDS,
-            }
+            },
         ),
     },
 )
