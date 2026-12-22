@@ -24,8 +24,9 @@ keep the energy settings safe. The user-facing behaviour is described in the REA
 | `group_store.py`, `created_helpers.py`, `suggestions.py` | Own stores: groups; helpers the panel created, with a record of what the solar setup made each one for; ignored suggestions and dismissed hints |
 | `_flow.py` | `async_run_helper_flow`: the one place that drives a helper's config flow (and options flow). Refused input and lost flows end in the caller's error, no flow is left open; once the entry exists, any failure or a cancel removes it again (shielded) |
 | `integral.py` | Create integral helpers ("Create meter"; the setup's solar term and From power). `INTEGRAL_OPTIONS`: left Riemann sum, 3 decimals, `unit_prefix` `k` only for a source in W or without a unit, `max_sub_interval` 5 min; `GROSS_INTEGRAL_OPTIONS` the same with 1 min |
-| `template_meter.py` | Create template sensor helpers: energy in kWh with `state_class: total`, power in W with `measurement` |
-| `sum_meter.py` | "Create sum meter": member checks (`check_sum_members`: device class, one meter state class), `SolarHolds` and `check_no_solar`, `async_create_sums` (meter sum and rate sum; a failure or cancel removes every sum of the request) |
+| `template_meter.py` | Create template sensor helpers: energy in kWh with `state_class: total`, power in W with `measurement`; rewrite one through its options flow (`async_update_template`, also switching it off) |
+| `untracked_meter.py` | Rest devices (a device's or Home's untracked consumption as a child device), see [Rest devices](#rest-devices): templates, create, add power, delete, recreate and `async_sync`; the terms come from `hierarchy.rest_inputs` |
+| `sum_meter.py` | "Create sum meter": member checks (`check_sum_members`: device class, one meter state class), `SolarHolds` and `check_no_solar`, `check_no_rest` (no rest helper as member), `async_create_sums` (meter sum and rate sum; a failure or cancel removes every sum of the request) |
 | `solar_setup.py` | The guided setup "Solar feeds in here", see [The solar setup](#the-solar-setup) |
 | `transfer.py` | Export and import of the energy settings as a file |
 | `websocket.py` | All WebSocket commands (admin only, except the read-only card command), see [WebSocket commands](#websocket-commands) |
@@ -127,12 +128,40 @@ after their helpers exist.
 
 ### Helpers created at once
 
-`create_integral`, `create_sum_meter` and `create_solar_setup` create HA helpers right
+`create_integral`, `create_sum_meter`, `create_solar_setup`, `create_rest_device` and
+`add_rest_power` create HA helpers right
 away (not on save), through `_flow.async_run_helper_flow`, and record them in the helpers
 store; the panel then changes the draft. When a later helper of the same request fails,
 or the request is cancelled, the ones created before are removed and forgotten again,
 shielded from a further cancel; a helper that cannot be removed is logged and stays
 recorded, the others still go.
+
+### Rest devices
+
+A rest device is an electricity device whose meter is our template helper: the parent's
+meter minus its other children (for Home: the home consumption minus the top-level
+devices). Records in the records file: `{kind: "rest_energy", stat, entity_id, offset,
+inputs, pending, …}` and `{kind: "rest_power", stat, entity_id, inputs, …}`, `stat` being
+the energy entity of the rest device. Which parent it belongs to is never stored: it is its
+`included_in_stat` in the settings. Rest devices enter and leave the settings only through
+the draft and the normal save.
+
+- **`async_sync`** brings the helpers in line with given settings and never writes them.
+  The energy is a difference of lifetime counters, so a new formula gets an `offset` that
+  keeps the state where it was; while an input has no number the helper is switched off
+  and waits (`runtime.rest_waits`). Only one rest counts per parent
+  (`hierarchy.counting_rests`).
+- **With `delete`** (save, restore, import, `retry_rest_sync`; inside the write lock) a
+  rest gone from the settings has its helpers deleted and is remembered in
+  `removed_rests`, and a remembered one back in the settings is recreated with the same
+  entity IDs. A failure never undoes the write; the result's `rest_failed` names the
+  devices. Remembered ones that no setting and no backup names are dropped.
+- **Without `delete`** (setup, waits and the energy update listener, `async_resync`)
+  nothing is deleted. `energy_access.async_listen_updates` registers the listener at setup;
+  HA awaits it inside its own update and offers no way to remove it, so it only schedules
+  a task and does nothing once that load of the entry is over.
+- **Panel** (`rest.ts`): `restAuto` adds the removal of a rest device that lost its purpose,
+  or of its power, to a save; the confirmation lists them.
 
 ### The solar setup
 
@@ -231,14 +260,18 @@ All are `{DOMAIN}/<command>`, admin only (`@require_admin`) except `card`. Schem
 
 | Command | Takes | Returns |
 |---|---|---|
-| `get` | – | Settings with metadata (see `websocket_get`), `hints`, `dismissed_hints`, `inputs`, `solar_holds`, `solar_places`, `solar_counted` |
-| `validate`, `save` | `base_hash`, `changes` | Issues; `save` writes (backup first) |
+| `get` | – | Settings with metadata (see `websocket_get`), `hints`, `dismissed_hints`, `inputs`, `solar_holds`, `solar_places`, `solar_counted`, `rest` (per rest device its parent, power and problem; `removed_outside`) |
+| `validate`, `save` | `base_hash`, `changes` | Issues; `save` writes (backup first), then syncs the rest helpers (`rest_failed`, also from `restore` and `import`) |
 | `backups`, `restore` | `backup_id`, `base_hash` | |
 | `export`, `import_check`, `import` | `backup_id?`; `base_hash`, `document` | |
 | `energy` | `period`, `base_hash` + `changes` (optional, both or neither) | Energy of devices and sources in the period; untracked and warnings follow the draft |
-| `card` | `kind`, `period?` (read-only, every user) | The tree, names and consumption, no prices |
+| `card` | `kind`, `period?` (read-only, every user) | The tree, names and consumption, no prices; `rest_of` (rest device -> parent) |
 | `create_integral` | `power_entity_id`, `name` | `entity_id`, `stat_rate`, `kind` |
 | `create_sum_meter` | `kind`, `name`, `entity_ids`, `rate_entity_ids?`, `rate_name?`, `gross_ok?` | `entity_id`, `stat_rate` |
+| `create_rest_device` | `parent` (statistic or `home`), `name`, `power_name` | `entity_id`, `stat_rate` (or None) |
+| `add_rest_power` | `stat`, `name` | `stat_rate` |
+| `delete_rest_helpers` | `stat` (removed from the settings) | |
+| `retry_rest_sync` | – | `rest_failed` |
 | `daily_check` | `stats`, `power?` ({energy: power}, draft pairings) | `{evidence: {stat: StatsEvidence}, unknown}` |
 | `solar_setup_preview` | `stat`, `solar`, `method?`, `drawn?`, `returned?`, `invert?`, `periodic?` ({entity: bool}), `base_hash` + `changes` (both or neither) | The plan, see below |
 | `create_solar_setup` | the same, `method` required, `names?` ({role: name}), `offset`, `place?` | `entity_id`, `stat_rate` |
@@ -340,6 +373,7 @@ touches `panel/`.
 | File | Job |
 |---|---|
 | `draft.ts` | Pure draft logic, **mirrors `hierarchy.py`** (untracked, coverage, display names, ambiguous devices, counted twice, remove/lift, `set_rate` / `set_source_rate`), plus `replaceChanges` |
+| `rest.ts` | Which devices are rest devices, why one cannot be made, what a save removes by itself; the rules are in `draft.ts` |
 | `groups.ts` | Mirrors `groups.py` |
 | `layout.ts` | Automatic diagram layout |
 | `export.ts` | Diagram as SVG/PNG, anonymised export |
@@ -408,7 +442,7 @@ events and takes back as `context.resume`, so it comes back as the user left it.
 
 ### Python and TypeScript parity
 
-Rules that both sides compute (untracked consumption, coverage, plausibility, device names
+Rules that both sides compute (untracked consumption, coverage, plausibility, rest devices, device names
 like the energy dashboard) live in `hierarchy.py` **and** `draft.ts`. Change both in the same
 commit and add a test on both sides with the same example.
 

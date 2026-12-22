@@ -11,6 +11,19 @@ and Home Assistant show when they offer the update.
 
 ## [Unreleased]
 
+### ✨ Added
+
+- **Untracked consumption as a device:** what a device or Home does not account for can
+  become a device of its own in the energy dashboard, with an energy sensor and, where the
+  meters allow it, a power sensor (⋮ → *Track as a device*, or the *Untracked consumption*
+  block → *Create as a device*). Its formula follows your energy settings without a jump,
+  and the panel removes it when it is no longer needed. Electricity only.
+
+### 📦 Changed
+
+- **Create sum meter:** the sensors of an untracked-consumption device cannot be members of
+  a sum, which would count itself.
+
 ## [0.13.1] - 2026-12-19
 
 > **Highlight:** small fixes – Ctrl+Z no longer reaches into Home Assistant's dialogs, a

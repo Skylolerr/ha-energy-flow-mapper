@@ -139,6 +139,9 @@ count nothing twice.
   part of the sum. The dialog names members without a power sensor, refuses members that
   start again at 0 now and then and a mix of state classes, and sends a sum with a solar
   to *Solar feeds in here…*.
+- **Untracked consumption as a device** – turn what a device (or Home) does not account
+  for into a device of its own, with energy and, where possible, power sensors. See
+  [Untracked consumption as a device](#untracked-consumption-as-a-device).
 - **Solar in a circuit** – drag the solar block onto the circuit a solar feeds into:
   *Solar feeds in here…* builds the gross meter of a circuit or sub panel with a solar
   behind its meter, by a method that fits the meter, and watches it afterwards; the
@@ -268,6 +271,7 @@ the sensors live.
 | Assign, replace or remove a gas meter | Open the *Gas* tab; *Add* a free gas meter or tap the meter |
 | Get a meter for a power sensor | *Power only* → *Create meter* |
 | Get a water meter for a flow sensor | *Water* tab → *Flow only* → *Create meter* |
+| Track the untracked consumption as a device | ⋮ on a device with child devices → *Track as a device*, or tap its *Untracked consumption* block (or **Home**) → *Create as a device* |
 | Group devices | Ctrl/Cmd+click several blocks (on a phone: *Select*, then tap them) → *Group* → name |
 | Add a device to a group | Drag its block onto the group |
 | Take a device out of a group | Drag it out of the frame onto its parent |
@@ -350,6 +354,49 @@ the sensors live.
   it. The check before saving lists them, marks problems that are already in the saved
   settings, and *Show* takes you to the block.
 </details>
+
+## Untracked consumption as a device
+
+The *untracked consumption* of a device (its meter minus its child devices) or of Home (the
+home consumption minus the top-level devices) is normally only a number in the panel and on
+the card. You can make it a real device in the energy dashboard instead: "Kitchen
+untracked" below "Kitchen", or "Home untracked" at the top level. Then it shows everywhere
+Home Assistant shows devices – the energy dashboard with its Sankey card, history,
+statistics and automations. Electricity only.
+
+**Create it.** ⋮ on a device with child devices → *Track as a device*, or tap its
+*Untracked consumption* block or **Home** → *Create as a device*. The dialog proposes a
+name, lists what is subtracted and says whether there will be power. *Create* makes the
+helpers right away and puts the device into your draft; *Save* adds it to the energy
+dashboard.
+
+- **Energy** (kWh) always. It starts at 0 and has no history from before.
+- **Power** (W) when the parent and every other device below it have a power sensor; for
+  Home, that takes a home meter with a power sensor and a power sensor on every top-level
+  device. If that becomes true later, *Add power* in the device's menu adds it.
+- It is not offered when an external statistic is involved (a helper cannot read it), a
+  device below starts again at 0 every day, or – for Home – the home consumption is not
+  known.
+
+**It follows your settings.** Add, move or remove devices – in the panel, on Home
+Assistant's energy page, by a restore or an import – and the formula follows without a
+jump in the energy. While a meter it uses has no value, it has none either. It can be
+below 0 when the devices below count more than the parent. A rest device (marked in the
+diagram) moves only with its parent, takes no child devices, and cannot be a member of a
+sum meter or a group; its parent no longer shows a separate untracked block.
+
+**Remove it.** ⋮ on the device → *Remove*, then *Save*: its helpers are deleted. When its
+parent leaves the settings or has no other device below it any more, the panel removes it
+with the next save and says so in the list of changes. If you removed it on Home
+Assistant's energy page, its helpers stay until you click *Delete helpers* in the panel's
+hint. *Undo last save* or restoring a backup brings it back with the same entity IDs.
+
+The sensors are ordinary template helpers under Settings → Helpers. They keep working
+without Energy Flow Mapper, but then nothing updates their formulas any more.
+
+> [!NOTE]
+> A meter below that is replaced or reset (other than a daily reset) makes the untracked
+> consumption jump once by that amount.
 
 ## Solar in a circuit or sub panel
 
