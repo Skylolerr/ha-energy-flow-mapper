@@ -1,7 +1,7 @@
 // The dashboard card: a read-only view of one device tree, for every user.
 // Editing stays in the admin panel. Loaded by card-loader.ts when needed.
 
-import { css, html, LitElement, nothing, svg, type PropertyValues, type TemplateResult } from "lit";
+import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult } from "lit";
 
 import {
   CARD_EDITOR_TAG,
@@ -28,33 +28,28 @@ import {
   walk,
 } from "./draft";
 import {
-  arrowHead,
-  arrowSize,
   type Block,
-  dashPattern,
   type Edge,
-  edgePath,
   type Frame,
   HOME_ID,
   layout,
-  strokeWidth,
 } from "./layout";
 import { type DisplayNode, displayTree, groupBlockId, groupDevices, groupValue, GROUP_PREFIX } from "./groups";
 import { cardSourceColor, COLOR_KEYS, colorStyle, sourceColorKeys } from "./card-colors";
+import {
+  devicesCountText,
+  edgeSource,
+  formatDiagramValue,
+  gasVolumeUnit,
+  missingHint,
+  renderEdge,
+} from "./diagram-text";
 import { typeIcon } from "./icons";
 import {
   coverageText,
   errorText,
-  formatEnergy,
-  formatFlow,
-  formatGas,
-  formatGasFlow,
-  formatNumber,
-  formatPower,
-  formatVolume,
   haIssueText,
   hasKey,
-  gasSumKind,
   isEnergyUnit,
   localize,
   type StringKey,
@@ -359,28 +354,23 @@ export class EnergyFlowMapperCardView extends LitElement {
    * (gas: by energy or volume), `members` the devices a group's value adds up.
    */
   _format(value: number, stat?: string, members?: string[]): string {
-    const kind = this.config?.kind;
-    if (kind === "gas") {
-      const sent = this._data?.gas_unit;
-      const unit = sent && !isEnergyUnit(sent) ? sent : this.hass?.config?.unit_system?.volume === "gal" ? "ft³" : "m³";
-      if (this.config?.period === "now") {
-        return formatGasFlow(this.hass, value, unit);
-      }
-      const own = stat === undefined ? undefined : this._unitOf(stat);
-      const meter = stat !== undefined && this._meters().some((m) => m.stat === stat);
-      const sum = own || meter ? null : gasSumKind(this._gasSummed(members).map((s) => this._unitOf(s)));
-      if (sum === "mixed") {
-        // A sum of m³ and kWh.
-        return "–";
-      }
-      return formatGas(this.hass, value, own ? isEnergyUnit(own) : sum === "energy", unit);
-    }
-    const water = kind === "water";
-    const unit = this._data?.water_unit ?? "L";
-    if (this.config?.period === "now") {
-      return water ? formatFlow(this.hass, value, unit) : formatPower(this.hass, value);
-    }
-    return water ? formatVolume(this.hass, value, unit) : formatEnergy(this.hass, value);
+    const gasSources = (this._data?.sources ?? []).filter((source) => source.type === "gas").map((source) => source.stat);
+    return formatDiagramValue(
+      {
+        hass: this.hass,
+        kind: this.config?.kind ?? "electricity",
+        now: this.config?.period === "now",
+        waterUnit: this._data?.water_unit ?? "L",
+        gasUnit: gasVolumeUnit(this.hass, this._data?.gas_unit),
+        unitOf: (meter) => this._unitOf(meter),
+        isMeter: (meter) => this._meters().some((m) => m.stat === meter),
+        gasSources,
+        gasDevices: (this._data?.devices ?? []).map((d) => d.stat),
+      },
+      value,
+      stat,
+      members,
+    );
   }
 
   /** The card's devices and sources. */
@@ -396,19 +386,6 @@ export class EnergyFlowMapperCardView extends LitElement {
     return (
       this._meters().find((m) => m.stat === stat)?.unit ?? this.hass?.states[stat]?.attributes.unit_of_measurement
     );
-  }
-
-  /**
-   * The gas meters a value without its own meter adds up: `members` (a
-   * group's devices), else what Home measures (the gas sources), else the
-   * gas devices.
-   */
-  private _gasSummed(members?: string[]): string[] {
-    if (members) {
-      return members;
-    }
-    const sources = (this._data?.sources ?? []).filter((s) => s.type === "gas").map((s) => s.stat);
-    return sources.length ? sources : (this._data?.devices ?? []).map((d) => d.stat);
   }
 
   /** The header text; an empty title hides the whole header. */
@@ -622,26 +599,15 @@ export class EnergyFlowMapperCardView extends LitElement {
   }
 
   private _renderEdge(edge: Edge, blocks: Map<string, Block>, maxValue: number) {
-    const from = blocks.get(edge.from)!;
-    const to = blocks.get(edge.to)!;
-    const source = blocks.get(edge.from === HOME_ID ? edge.to : edge.from);
     const color =
       edge.kind === "untracked"
         ? "var(--efm-secondary-text-color, var(--secondary-text-color))"
         : edge.kind === "solar"
           ? cardSourceColor("production")
           : edge.kind === "source"
-          ? cardSourceColor(source?.role ?? "", "var(--secondary-text-color)")
-          : "var(--efm-device-color, var(--primary-color))";
-    const dashed = edge.kind === "untracked" || ((edge.kind === "device" || edge.kind === "group") && edge.power === null) || (edge.kind === "source" && from.role === "home");
-    const width = strokeWidth(edge.power, maxValue);
-    const head = arrowSize(width);
-    const orientation = this.config?.orientation;
-    return svg`<g class="edge edge-${edge.kind}" data-from=${edge.from} data-to=${edge.to}>
-      <path d=${edgePath(from, to, head.length - 1, orientation)} fill="none" stroke=${color} stroke-width=${width}
-        stroke-dasharray=${dashed ? dashPattern(width) : "none"} stroke-linecap="butt"></path>
-      <polygon points=${arrowHead(from, to, head.half, head.length, orientation)} fill=${color}></polygon>
-    </g>`;
+            ? cardSourceColor(edgeSource(edge, blocks, HOME_ID)?.role ?? "", "var(--secondary-text-color)")
+            : "var(--efm-device-color, var(--primary-color))";
+    return renderEdge(edge, blocks, maxValue, this.config?.orientation, color);
   }
 
   private _renderBlock(
@@ -699,16 +665,12 @@ export class EnergyFlowMapperCardView extends LitElement {
         const value = rest.get(block.stat!);
         const valueText = value == null ? this._t("none") : this._format(value, block.stat!);
         const names = value == null ? [] : (missing.get(block.stat!) ?? []).map((stat) => this._deviceName(stat));
-        const hint = !names.length
-          ? null
-          : names.length === 1
-            ? this._t("untracked_without_one", { name: names[0] })
-            : this._t("untracked_without_many", { count: String(names.length) });
+        const hint = missingHint(names, (key, placeholders) => this._t(key, placeholders));
         return html`<div class="block untracked" style=${style} data-parent=${block.stat!}>
           <div class="block-text">
             <span class="node-name">${this._t("untracked")}</span>
-            <span class="sub" title=${hint ? this._t("untracked_missing_title", { names: names.join(", ") }) : nothing}
-              >${hint ? `${valueText} · ${hint}` : valueText}</span
+            <span class="sub" title=${hint?.title ?? nothing}
+              >${hint ? `${valueText} · ${hint.text}` : valueText}</span
             >
           </div>
         </div>`;
@@ -724,10 +686,7 @@ export class EnergyFlowMapperCardView extends LitElement {
 
   /** "1 device", "4 devices": all devices in a group, also in the groups inside it. */
   private _devicesText(groups: Group[], id: string): string {
-    const count = groupDevices(groups, id).length;
-    return count === 1
-      ? this._t("group_devices_one")
-      : this._t("group_devices_other", { count: formatNumber(this.hass, count) });
+    return devicesCountText(groupDevices(groups, id).length, (key, placeholders) => this._t(key, placeholders), this.hass);
   }
 
   /**

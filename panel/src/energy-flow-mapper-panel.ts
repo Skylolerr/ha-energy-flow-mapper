@@ -1,4 +1,4 @@
-import { css, html, LitElement, nothing, svg, type PropertyValues, type TemplateResult } from "lit";
+import { css, html, LitElement, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 
 import {
@@ -45,6 +45,15 @@ import {
   newGroupId,
 } from "./groups";
 import { icon, typeIcon, typePath } from "./icons";
+import {
+  devicesCountText,
+  edgeDashed,
+  edgeSource,
+  formatDiagramValue,
+  gasVolumeUnit,
+  missingHint,
+  renderEdge,
+} from "./diagram-text";
 import { evidenceText, formatDay, formatDayTime, NO_EVIDENCE } from "./evidence";
 import "./solar-setup";
 import type { SolarCreatedDetail, SolarSetupContext, SolarSetupState } from "./solar-setup";
@@ -52,7 +61,6 @@ import {
   arrowHead,
   arrowSize,
   type Block,
-  dashPattern,
   type Edge,
   edgePath,
   type Frame,
@@ -75,10 +83,8 @@ import {
   formatGasFlow,
   formatNumber,
   formatPower,
-  formatVolume,
   haIssueText,
   hasKey,
-  gasSumKind,
   isEnergyUnit,
   localize,
   type StringKey,
@@ -864,23 +870,7 @@ export class EnergyFlowMapperPanel extends LitElement {
 
   /** "m³" or "ft³": how gas volumes (and gas flow, per hour) are shown. */
   _gasUnit(): string {
-    const unit = this._energy?.gas_unit;
-    return unit && !isEnergyUnit(unit) ? unit : this.hass?.config?.unit_system?.volume === "gal" ? "ft³" : "m³";
-  }
-
-  /**
-   * The gas meters a value without its own meter adds up: `members` (a
-   * group's devices), else what Home measures (the gas sources), else the
-   * gas devices.
-   */
-  private _gasSummed(members?: string[]): string[] {
-    if (members) {
-      return members;
-    }
-    const sources = this.draftSources
-      .filter((s) => s.type === "gas" && typeof s.stat_energy_from === "string")
-      .map((s) => s.stat_energy_from!);
-    return sources.length ? sources : this.draftOf("gas").map((d) => d.stat_consumption);
+    return gasVolumeUnit(this.hass, this._energy?.gas_unit);
   }
 
   /**
@@ -903,28 +893,32 @@ export class EnergyFlowMapperPanel extends LitElement {
    */
   _formatValue(value: number, stat?: string, members?: string[]): string {
     const kind = this._deviceKind();
-    if (kind === "water") {
-      return this._period === "now"
-        ? formatFlow(this.hass, value, this._waterUnit())
-        : formatVolume(this.hass, value, this._waterUnit());
-    }
-    if (kind === "gas") {
-      if (this._period === "now") {
-        return formatGasFlow(this.hass, value, this._gasUnit());
-      }
-      const own = stat === undefined ? undefined : this._info(stat)?.unit;
-      const meter =
-        stat !== undefined &&
-        (this.draftOf("gas").some((d) => d.stat_consumption === stat) ||
-          this.draftSources.some((source) => source.stat_energy_from === stat));
-      const sum = own || meter ? null : gasSumKind(this._gasSummed(members).map((s) => this._info(s)?.unit));
-      if (sum === "mixed") {
-        // A sum of m³ and kWh.
-        return "–";
-      }
-      return formatGas(this.hass, value, own ? isEnergyUnit(own) : sum === "energy", this._gasUnit());
-    }
-    return this._period === "now" ? formatPower(this.hass, value) : formatEnergy(this.hass, value);
+    const now = this._period === "now";
+    // Only a gas period needs the gas meters (whether a sum mixes m³ and kWh).
+    const gas = kind === "gas" && !now;
+    const gasSources = gas
+      ? this.draftSources
+          .filter((source) => source.type === "gas" && typeof source.stat_energy_from === "string")
+          .map((source) => source.stat_energy_from!)
+      : [];
+    const gasDevices = gas ? this.draftOf("gas").map((d) => d.stat_consumption) : [];
+    return formatDiagramValue(
+      {
+        hass: this.hass,
+        kind,
+        now,
+        waterUnit: this._waterUnit(),
+        gasUnit: this._gasUnit(),
+        unitOf: (meter) => this._info(meter)?.unit,
+        isMeter: (meter) =>
+          gasDevices.includes(meter) || this.draftSources.some((source) => source.stat_energy_from === meter),
+        gasSources,
+        gasDevices,
+      },
+      value,
+      stat,
+      members,
+    );
   }
 
   /**
@@ -1106,17 +1100,10 @@ export class EnergyFlowMapperPanel extends LitElement {
 
   /** «without TV» / «without 2 devices», and all names for the tooltip; null without missing devices. */
   _missingText(missing: string[], devices: Device[]): { text: string; title: string } | null {
-    if (!missing.length) {
-      return null;
-    }
-    const names = missing.map((stat) => this._name(stat, devices));
-    return {
-      text:
-        names.length === 1
-          ? this._t("untracked_without_one", { name: names[0] })
-          : this._t("untracked_without_many", { count: String(names.length) }),
-      title: this._t("untracked_missing_title", { names: names.join(", ") }),
-    };
+    return missingHint(
+      missing.map((stat) => this._name(stat, devices)),
+      (key, placeholders) => this._t(key, placeholders),
+    );
   }
 
   private _info(stat: string): StatInfo | undefined {
@@ -3354,7 +3341,7 @@ export class EnergyFlowMapperPanel extends LitElement {
           d: edgePath(from, to, head.length - 1, this._orientation),
           color: this._cssColor(this._edgeColor(edge, byId), "#727272"),
           width,
-          dashed: this._dashed(edge, from),
+          dashed: edgeDashed(edge, from),
           head: arrowHead(from, to, head.half, head.length, this._orientation),
         },
       ];
@@ -3862,44 +3849,13 @@ export class EnergyFlowMapperPanel extends LitElement {
       return SOURCE_COLORS.production;
     }
     if (edge.kind === "source") {
-      const source = blocks.get(edge.from === HOME_ID ? edge.to : edge.from);
-      return SOURCE_COLORS[source?.role ?? ""] ?? "var(--secondary-text-color)";
+      return SOURCE_COLORS[edgeSource(edge, blocks, HOME_ID)?.role ?? ""] ?? "var(--secondary-text-color)";
     }
     return "var(--primary-color)";
   }
 
-  /** Dashed: untracked, without a value, and the home meter (it measures Home, it does not feed it). */
-  private _dashed(edge: Edge, from: Block): boolean {
-    return (
-      edge.kind === "untracked" ||
-      ((edge.kind === "device" || edge.kind === "group") && edge.power === null) ||
-      (edge.kind === "source" && from.role === "home")
-    );
-  }
-
   private _renderEdge(edge: Edge, blocks: Map<string, Block>, maxPower: number) {
-    const from = blocks.get(edge.from);
-    const to = blocks.get(edge.to);
-    if (!from || !to) {
-      return nothing;
-    }
-    const color = this._edgeColor(edge, blocks);
-    const dashed = this._dashed(edge, from);
-    const width = strokeWidth(edge.power, maxPower);
-    const head = arrowSize(width);
-    // The line ends just inside the base of the arrowhead (flat end), so it
-    // neither pokes out of the tip nor leaves a gap.
-    return svg`<g class="edge edge-${edge.kind}" data-from=${edge.from} data-to=${edge.to}>
-      <path
-        d=${edgePath(from, to, head.length - 1, this._orientation)}
-        fill="none"
-        stroke=${color}
-        stroke-width=${width}
-        stroke-dasharray=${dashed ? dashPattern(width) : "none"}
-        stroke-linecap="butt"
-      ></path>
-      <polygon points=${arrowHead(from, to, head.half, head.length, this._orientation)} fill=${color}></polygon>
-    </g>`;
+    return renderEdge(edge, blocks, maxPower, this._orientation, this._edgeColor(edge, blocks));
   }
 
   /** Subtitle of Home: the home consumption, or the sum of the top-level devices. */
@@ -4242,9 +4198,7 @@ export class EnergyFlowMapperPanel extends LitElement {
   }
 
   private _countText(count: number): string {
-    return count === 1
-      ? this._t("group_devices_one")
-      : this._t("group_devices_other", { count: formatNumber(this.hass, count) });
+    return devicesCountText(count, (key, placeholders) => this._t(key, placeholders), this.hass);
   }
 
   /**
