@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import CALLBACK_TYPE
 
 from .backups import BackupStore
 from .created_helpers import CreatedHelpers
@@ -42,6 +43,9 @@ class EnergyFlowMapperData:
     validation_running: tuple[str, asyncio.Task[dict[str, Any] | None]] | None = None
     # The last statistics reading of the hints' safety net.
     watch_cache: ReadingCache = field(default_factory=ReadingCache)
+    # Rest devices waiting for their inputs to have numbers: stat -> the
+    # removal of the state listener (`untracked_meter`).
+    rest_waits: dict[str, CALLBACK_TYPE] = field(default_factory=dict)
 
 
 type EnergyFlowMapperConfigEntry = ConfigEntry[EnergyFlowMapperData]

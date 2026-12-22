@@ -279,3 +279,58 @@ async def test_update_template_not_created_raises(
         await async_update_template(hass, entry_id, "{{ 2 }}")
     assert err.value.translation_key == "template_failed"
     assert hass.config_entries.options.async_progress() == []
+
+
+async def test_template_switched_off_is_unavailable(hass: HomeAssistant) -> None:
+    """Switched off, a helper is unavailable even with its last state restored.
+
+    A template helper keeps its old state across a reload while its formula
+    renders `none`; the availability makes it unavailable instead.
+    """
+    entry_id, entity_id = await async_create_template(
+        hass, "Rest", "{{ 1.5 }}", "energy"
+    )
+    await hass.async_block_till_done()
+    await async_update_template(hass, entry_id, "{{ none }}")
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == "1.5"  # Home Assistant's restore
+
+    await async_update_template(hass, entry_id, "{{ none }}", available=False)
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == "unavailable"
+
+    await async_update_template(hass, entry_id, "{{ 2.5 }}")
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == "2.5"
+    entry = hass.config_entries.async_get_entry(entry_id)
+    assert entry is not None
+    assert "availability" not in entry.options.get("additional_options", {})
+
+
+async def test_template_created_unavailable(hass: HomeAssistant) -> None:
+    """A helper can start switched off; switching on keeps other options."""
+    entry_id, entity_id = await async_create_template(
+        hass, "Rest", "{{ 1 }}", "power", available=False
+    )
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == "unavailable"
+    assert state.attributes["unit_of_measurement"] == "W"
+
+    # An availability of the user's own is left alone.
+    entry = hass.config_entries.async_get_entry(entry_id)
+    assert entry is not None
+    own = "{{ is_state('sensor.x', 'on') }}"
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, "additional_options": {"availability": own}}
+    )
+    await async_update_template(hass, entry_id, "{{ 3 }}")
+    await hass.async_block_till_done()
+    assert entry.options["additional_options"] == {"availability": own}

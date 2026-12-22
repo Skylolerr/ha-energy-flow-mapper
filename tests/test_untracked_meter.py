@@ -671,3 +671,521 @@ async def test_ws_rest_refuses_an_empty_name(
     response = await send(hass_ws_client, hass, **msg)
     assert response["error"]["translation_key"] == "rest_name_empty"
     assert loaded_entry.runtime_data.helpers.entries() == []
+
+
+# --- Keeping rest helpers in line ------------------------------------------
+
+MAIN = "sensor.main_energy"
+REST = "sensor.main_rest"
+REST_POWER = "sensor.main_rest_power"
+
+
+def _number(hass: HomeAssistant, entity_id: str) -> float | None:
+    state = hass.states.get(entity_id)
+    assert state is not None, entity_id
+    try:
+        return float(state.state)
+    except ValueError:
+        return None
+
+
+def _device(prefs: dict[str, Any], stat: str) -> dict[str, Any]:
+    return next(d for d in prefs["device_consumption"] if d["stat_consumption"] == stat)
+
+
+def _add_rest(
+    prefs: dict[str, Any], made: dict[str, str | None], parent: str = MAIN
+) -> None:
+    device: dict[str, Any] = {
+        "stat_consumption": made["entity_id"],
+        "included_in_stat": parent,
+    }
+    if made["stat_rate"] is not None:
+        device["stat_rate"] = made["stat_rate"]
+    prefs["device_consumption"].append(device)
+
+
+def _without(prefs: dict[str, Any], stat: str) -> dict[str, Any]:
+    prefs = deepcopy(prefs)
+    prefs["device_consumption"] = [
+        d for d in prefs["device_consumption"] if d["stat_consumption"] != stat
+    ]
+    return prefs
+
+
+async def _main_rest(
+    hass: HomeAssistant, runtime: Any, name: str = "Main rest"
+) -> tuple[dict[str, Any], dict[str, str | None]]:
+    """Make the rest of Main (energy 0, power 300 W) and put it into the prefs.
+
+    The meter then moves on to 12 kWh, so the rest reads 2 kWh.
+    """
+    prefs = await energy_access.async_get_prefs(hass)
+    made = await untracked_meter.async_create_rest(
+        hass, runtime.helpers, prefs, MAIN, name, f"{name} power"
+    )
+    _add_rest(prefs, made)
+    _meter(hass, MAIN, state="12.0")
+    await hass.async_block_till_done()
+    assert _number(hass, str(made["entity_id"])) == 2.0
+    return prefs, made
+
+
+def _energy_record(runtime: Any, stat: str) -> dict[str, Any]:
+    helpers = runtime.helpers
+    record = helpers.record(helpers.rest_helpers(stat)["rest_energy"])
+    assert record is not None
+    return record
+
+
+def _power_record(runtime: Any, stat: str) -> dict[str, Any]:
+    helpers = runtime.helpers
+    record = helpers.record(helpers.rest_helpers(stat)["rest_power"])
+    assert record is not None
+    return record
+
+
+def _garage_below_main(prefs: dict[str, Any]) -> None:
+    _device(prefs, "sensor.garage_energy")["included_in_stat"] = MAIN
+
+
+async def _sync(
+    hass: HomeAssistant, runtime: Any, prefs: dict[str, Any], *, delete: bool = True
+) -> list[str]:
+    async with runtime.lock:
+        failed = await untracked_meter.async_sync(hass, runtime, prefs, delete=delete)
+    await hass.async_block_till_done()
+    return failed
+
+
+async def test_sync_rewrites_after_child_added(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """A new child joins the formula; the state goes on without a step."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST) == 2.0
+
+    _meter(hass, "sensor.garage_energy", state="3.0")
+    _garage_below_main(prefs)
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST) == 2.0
+    record = _energy_record(runtime, REST)
+    assert record["inputs"] == [
+        [MAIN, 1],
+        ["sensor.kitchen_energy", -1],
+        ["sensor.garage_energy", -1],
+    ]
+    assert record["offset"] == pytest.approx(-3.0)
+    assert record["pending"] is False
+    assert untracked_meter.rest_status(runtime, prefs)[REST]["problem"] is None
+
+    # It counts on from there: 1 kWh more on Main is 1 kWh more rest.
+    _meter(hass, MAIN, state="13.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 3.0
+    _meter(hass, "sensor.garage_energy", state="3.5")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 2.5
+
+
+async def test_sync_follows_a_moved_rest_device(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """Moved below the kitchen, the rest is the kitchen's rest from then on."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    _device(prefs, REST)["included_in_stat"] = "sensor.kitchen_energy"
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST) == 2.0
+    assert _energy_record(runtime, REST)["inputs"] == [
+        ["sensor.kitchen_energy", 1],
+        ["sensor.coffee_energy", -1],
+    ]
+    status = untracked_meter.rest_status(runtime, prefs)
+    assert status[REST]["parent"] == "sensor.kitchen_energy"
+    assert status[REST]["power"] == REST_POWER
+    _meter(hass, "sensor.kitchen_energy", state="5.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 3.0
+
+
+async def test_sync_waits_for_inputs_before_rebasing(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """Without a number of a new input it books nothing until it has one."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    _garage_below_main(prefs)
+    # The listener reads the saved settings when the input is back.
+    await energy_access.async_write(
+        hass, {"device_consumption": prefs["device_consumption"]}
+    )
+    _meter(hass, "sensor.garage_energy", state="unavailable")
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST) is None
+    record = _energy_record(runtime, REST)
+    assert record["pending"] is True
+    assert record["last"] == 2.0
+    assert record["inputs"][-1] == ["sensor.garage_energy", -1]
+    assert REST in runtime.rest_waits
+    assert untracked_meter.rest_status(runtime, prefs)[REST]["problem"] == "pending"
+
+    # Another input changing is no reason yet.
+    _meter(hass, MAIN, state="12.5")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) is None
+    assert REST in runtime.rest_waits
+
+    _meter(hass, "sensor.garage_energy", state="3.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 2.0
+    record = _energy_record(runtime, REST)
+    assert record["pending"] is False
+    assert record["offset"] == pytest.approx(-3.5)
+    assert runtime.rest_waits == {}
+    _meter(hass, MAIN, state="13.5")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 3.0
+
+
+async def test_cancel_rest_waits_stops_waiting(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """After the waits are cancelled (unload) an input coming back does nothing."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    _garage_below_main(prefs)
+    _meter(hass, "sensor.garage_energy", state="unknown")
+    assert await _sync(hass, runtime, prefs) == []
+    assert REST in runtime.rest_waits
+    untracked_meter.async_cancel_rest_waits(runtime)
+    assert runtime.rest_waits == {}
+    _meter(hass, "sensor.garage_energy", state="3.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) is None
+    assert _energy_record(runtime, REST)["pending"] is True
+
+
+async def test_sync_deletes_rest_gone_from_settings(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """Gone from the settings, its helpers are deleted and remembered for undo."""
+    runtime = loaded_entry.runtime_data
+    helpers = runtime.helpers
+    prefs, _ = await _main_rest(hass, runtime)
+    backup_id = await runtime.backups.async_add(
+        {"device_consumption": prefs["device_consumption"]}, None, None, {}
+    )
+    without = _without(prefs, REST)
+    assert await _sync(hass, runtime, without) == []
+    assert hass.config_entries.async_entries("template") == []
+    assert hass.states.get(REST) is None
+    assert helpers.rests() == []
+    assert helpers.entries() == []
+    assert helpers.removed_rests() == [
+        {
+            "stat": REST,
+            "name": "Main rest",
+            "power_name": "Main rest power",
+            "energy_entity": REST,
+            "power_entity": REST_POWER,
+            "parent": MAIN,
+        }
+    ]
+    # Once no backup holds the device any more, it is forgotten.
+    await runtime.backups.async_discard(backup_id)
+    assert await _sync(hass, runtime, without) == []
+    assert helpers.removed_rests() == []
+
+
+async def test_sync_without_delete_keeps_helpers(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """Outside the panel nothing is deleted; the status names the rest."""
+    runtime = loaded_entry.runtime_data
+    helpers = runtime.helpers
+    prefs, _ = await _main_rest(hass, runtime)
+    without = _without(prefs, REST)
+    assert await _sync(hass, runtime, without, delete=False) == []
+    assert len(hass.config_entries.async_entries("template")) == 2
+    assert helpers.rests() == [REST]
+    assert helpers.removed_rests() == []
+    assert _number(hass, REST) == 2.0
+    status = untracked_meter.rest_status(runtime, without)
+    assert status == {"removed_outside": [REST]}
+
+
+async def test_sync_second_rest_does_not_count(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """Two rests of one parent: the older counts, the newer is unavailable."""
+    runtime = loaded_entry.runtime_data
+    helpers = runtime.helpers
+    prefs = await energy_access.async_get_prefs(hass)
+    first = await untracked_meter.async_create_rest(
+        hass, helpers, prefs, MAIN, "Main rest", "Main rest power"
+    )
+    second = await untracked_meter.async_create_rest(
+        hass, helpers, prefs, MAIN, "Second rest", "Second rest power"
+    )
+    _add_rest(prefs, first)
+    _add_rest(prefs, second)
+    assert await _sync(hass, runtime, prefs) == []
+    newer = str(second["entity_id"])
+    assert _number(hass, REST) == 0.0
+    assert _number(hass, REST_POWER) == 300.0
+    assert _number(hass, newer) is None
+    assert _number(hass, str(second["stat_rate"])) is None
+    record = _energy_record(runtime, newer)
+    assert record["inputs"] == []
+    assert record["pending"] is False
+    assert record["last"] == 0.0
+    assert _power_record(runtime, newer)["inputs"] == []
+    status = untracked_meter.rest_status(runtime, prefs)
+    assert status[newer]["problem"] == "not_counting"
+    assert status[REST]["problem"] is None
+    assert status["removed_outside"] == []
+
+    # The older one gone, the newer one counts on from where it stopped.
+    _meter(hass, MAIN, state="11.0")
+    prefs = _without(prefs, REST)
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, newer) == 0.0
+    assert _number(hass, str(second["stat_rate"])) == 300.0
+    assert untracked_meter.rest_status(runtime, prefs)[newer]["problem"] is None
+
+
+async def test_sync_power_becomes_none_without_power(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """A child without a power sensor makes the power unavailable; energy goes on."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    _garage_below_main(prefs)
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST_POWER) is None
+    assert _power_record(runtime, REST)["inputs"] == []
+    assert _number(hass, REST) == 2.0
+
+    # With a power sensor of the garage the power is back.
+    _meter(
+        hass,
+        "sensor.garage_power",
+        device_class="power",
+        unit="W",
+        state_class="measurement",
+        state="100",
+    )
+    _device(prefs, "sensor.garage_energy")["stat_rate"] = "sensor.garage_power"
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST_POWER) == 200.0
+    assert _power_record(runtime, REST)["inputs"][-1] == ["sensor.garage_power", -1]
+
+
+async def test_sync_counts_nothing_for_a_daily_child(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child that resets every day: the rest stays, its energy books nothing."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    daily: set[str] = {"sensor.garage_energy"}
+
+    async def fake(hass: HomeAssistant, stats: Any) -> set[str]:
+        return daily & set(stats)
+
+    monkeypatch.setattr(untracked_meter, "async_daily_resetting", fake)
+    _garage_below_main(prefs)
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST) is None
+    assert _number(hass, REST_POWER) is None
+    record = _energy_record(runtime, REST)
+    assert record["reason"] == "daily"
+    assert record["last"] == 2.0
+    assert untracked_meter.rest_status(runtime, prefs)[REST]["problem"] == "daily"
+
+    daily.clear()
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST) == 2.0
+    assert _energy_record(runtime, REST)["reason"] is None
+    assert untracked_meter.rest_status(runtime, prefs)[REST]["problem"] is None
+
+
+async def test_sync_recreates_removed_rest(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Back in the settings, the helpers come back with the same entity IDs.
+
+    The energy goes on from the last value the recorder holds.
+    """
+    runtime = loaded_entry.runtime_data
+    helpers = runtime.helpers
+    prefs, _ = await _main_rest(hass, runtime)
+    await runtime.backups.async_add(
+        {"device_consumption": prefs["device_consumption"]}, None, None, {}
+    )
+    assert await _sync(hass, runtime, _without(prefs, REST)) == []
+    assert hass.states.get(REST) is None
+    # A new name makes Home Assistant pick another entity ID; it is renamed.
+    item = await helpers.async_pop_removed(REST)
+    assert item is not None
+    await helpers.async_add_removed({**item, "name": "Renamed rest"})
+
+    async def recorded(hass: HomeAssistant, entity_id: str) -> float | None:
+        return {REST: 2.0}.get(entity_id)
+
+    monkeypatch.setattr(untracked_meter, "_async_recorded_value", recorded)
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST) == 2.0
+    assert _number(hass, REST_POWER) == 300.0
+    assert hass.states.get("sensor.renamed_rest") is None
+    assert helpers.rests() == [REST]
+    assert helpers.removed_rests() == []
+    record = _energy_record(runtime, REST)
+    assert record["entity_id"] == REST
+    assert record["inputs"] == [[MAIN, 1], ["sensor.kitchen_energy", -1]]
+    assert record["pending"] is False
+    assert _power_record(runtime, REST)["entity_id"] == REST_POWER
+    assert len(hass.config_entries.async_entries("template")) == 2
+    _meter(hass, MAIN, state="13.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 3.0
+
+
+async def test_sync_recreated_rest_starts_at_zero_without_recorder(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """Without anything recorded the recreated energy starts at 0."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    await runtime.backups.async_add(
+        {"device_consumption": prefs["device_consumption"]}, None, None, {}
+    )
+    assert await _sync(hass, runtime, _without(prefs, REST)) == []
+    # Without delete nothing comes back.
+    assert await _sync(hass, runtime, prefs, delete=False) == []
+    assert hass.states.get(REST) is None
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST) == 0.0
+
+
+async def test_recorded_value_reads_the_last_statistics(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The short-term statistics first, then the hourly ones; else None."""
+    assert await untracked_meter._async_recorded_value(hass, REST) is None
+
+    class Recorder:
+        async def async_add_executor_job(self, func: Any, *args: Any) -> Any:
+            return func(*args)
+
+    short: dict[str, Any] = {}
+    hourly: dict[str, Any] = {REST: [{"state": 4.5}]}
+    monkeypatch.setattr(untracked_meter, "get_instance", lambda hass: Recorder())
+    monkeypatch.setattr(
+        untracked_meter, "get_last_short_term_statistics", lambda *a, **k: short
+    )
+    monkeypatch.setattr(untracked_meter, "get_last_statistics", lambda *a, **k: hourly)
+    hass.config.components.add("recorder")
+    assert await untracked_meter._async_recorded_value(hass, REST) == 4.5
+    short[REST] = [{"state": 5.25}]
+    assert await untracked_meter._async_recorded_value(hass, REST) == 5.25
+    short.clear()
+    hourly.clear()
+    assert await untracked_meter._async_recorded_value(hass, REST) is None
+
+
+async def test_sync_failure_is_reported_not_raised(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A rest that cannot be updated is logged and returned; it is tried again."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+
+    async def boom(*args: Any) -> None:
+        raise HomeAssistantError("boom")
+
+    original = untracked_meter.async_update_template
+    monkeypatch.setattr(untracked_meter, "async_update_template", boom)
+    _garage_below_main(prefs)
+    assert await _sync(hass, runtime, prefs) == [REST]
+    assert "sensor.main_rest" in caplog.text
+    assert _energy_record(runtime, REST)["inputs"] == [
+        [MAIN, 1],
+        ["sensor.kitchen_energy", -1],
+    ]
+    monkeypatch.setattr(untracked_meter, "async_update_template", original)
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST) == 2.0
+
+
+async def test_sync_recreate_failure_is_undone(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rest that cannot be made again leaves nothing and stays remembered."""
+    runtime = loaded_entry.runtime_data
+    helpers = runtime.helpers
+    prefs, _ = await _main_rest(hass, runtime)
+    await runtime.backups.async_add(
+        {"device_consumption": prefs["device_consumption"]}, None, None, {}
+    )
+    assert await _sync(hass, runtime, _without(prefs, REST)) == []
+    original = untracked_meter.async_create_template
+
+    async def power_fails(*args: Any, **kwargs: Any) -> tuple[str, str]:
+        if args[3] == "power":
+            raise HomeAssistantError("boom")
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(untracked_meter, "async_create_template", power_fails)
+    assert await _sync(hass, runtime, prefs) == [REST]
+    assert hass.config_entries.async_entries("template") == []
+    assert helpers.entries() == []
+    assert [item["stat"] for item in helpers.removed_rests()] == [REST]
+
+
+async def test_sync_finishes_a_removal_that_failed(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The next sync deletes what is left; the power helper stays known."""
+    runtime = loaded_entry.runtime_data
+    helpers = runtime.helpers
+    prefs, _ = await _main_rest(hass, runtime)
+    await runtime.backups.async_add(
+        {"device_consumption": prefs["device_consumption"]}, None, None, {}
+    )
+    energy_id = helpers.rest_helpers(REST)["rest_energy"]
+    original = hass.config_entries.async_remove
+
+    async def energy_fails(entry_id: str) -> Any:
+        if entry_id == energy_id:
+            raise HomeAssistantError("boom")
+        return await original(entry_id)
+
+    monkeypatch.setattr(hass.config_entries, "async_remove", energy_fails)
+    without = _without(prefs, REST)
+    assert await _sync(hass, runtime, without) == [REST]
+    assert helpers.rests() == [REST]
+    monkeypatch.setattr(hass.config_entries, "async_remove", original)
+    assert await _sync(hass, runtime, without) == []
+    assert hass.config_entries.async_entries("template") == []
+    [item] = helpers.removed_rests()
+    assert item["power_entity"] == REST_POWER
+    assert item["power_name"] == "Main rest power"
