@@ -3,9 +3,11 @@
 // of untracked consumption and of a group's devices. Colours stay with the
 // caller: the card has its own (`--efm-…`).
 
-import { nothing, svg, type SVGTemplateResult } from "lit";
+import { html, nothing, svg, type SVGTemplateResult, type TemplateResult } from "lit";
+import { coverage, type TreeNode } from "./draft";
 import { arrowHead, arrowSize, type Block, dashPattern, type Edge, edgePath, strokeWidth } from "./layout";
 import {
+  coverageText,
   formatEnergy,
   formatFlow,
   formatGas,
@@ -17,7 +19,7 @@ import {
   isEnergyUnit,
   type StringKey,
 } from "./localize";
-import type { DeviceKind, HomeAssistant, Orientation } from "./types";
+import type { DeviceKind, HomeAssistant, HomeResult, Orientation } from "./types";
 
 export type Translate = (key: StringKey, placeholders?: Record<string, string>) => string;
 
@@ -120,6 +122,11 @@ export function renderEdge(
   </g>`;
 }
 
+/** The top-level devices without a value: their share is in the untracked value of Home. */
+export function homeMissing(roots: TreeNode[], values: Map<string, number | null>): string[] {
+  return roots.filter((node) => (values.get(node.stat) ?? null) === null).map((node) => node.stat);
+}
+
 /** «without TV» / «without 2 devices», and all names for the tooltip; null without missing devices. */
 export function missingHint(names: string[], t: Translate): { text: string; title: string } | null {
   if (!names.length) {
@@ -137,4 +144,46 @@ export function missingHint(names: string[], t: Translate): { text: string; titl
 /** "1 device", "4 devices". */
 export function devicesCountText(count: number, t: Translate, hass: HomeAssistant | undefined): string {
   return count === 1 ? t("group_devices_one") : t("group_devices_other", { count: formatNumber(hass, count) });
+}
+
+/** What the line under Home needs to know of the panel or the card. */
+export interface HomeLine {
+  hass: HomeAssistant | undefined;
+  t: Translate;
+  format: (value: number) => string;
+  /** The name of a source (a stale home meter). */
+  name: (stat: string) => string;
+  /** Whether Home has a meter of its own: then the sum of the devices is no measurement of Home. */
+  hasMeter: boolean;
+  /** The values of the top-level devices, for the share of Home they cover; null hides the share. */
+  tops: (() => (number | null)[]) | null;
+}
+
+/**
+ * Subtitle of Home: the home consumption (measured or calculated) with the
+ * share the top-level devices cover, else the sum of the top-level devices
+ * (`measured`); a stale home meter says so instead.
+ */
+export function homeText(
+  home: HomeResult | null | undefined,
+  measured: number | null,
+  line: HomeLine,
+): TemplateResult | typeof nothing {
+  if (home?.stale) {
+    return html`<span class="sub">${line.t("home_stale", { name: line.name(home.stale) })}</span>`;
+  }
+  if (home?.value == null && line.hasMeter) {
+    return nothing;
+  }
+  const [key, value] =
+    home?.value != null
+      ? ([home.basis === "calculated" ? "home_calculated" : "home_measured", home.value] as const)
+      : (["home_measured", measured] as const);
+  if (value === null) {
+    return nothing;
+  }
+  const ratio = home?.value != null && line.tops ? coverage(home.value, line.tops()) : null;
+  return html`<span class="sub">${line.t(key, { power: line.format(value) })}</span>${ratio === null
+      ? nothing
+      : html`<span class="sub coverage">${coverageText(line.hass, ratio)}</span>`}`;
 }

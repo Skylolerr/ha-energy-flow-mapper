@@ -7,13 +7,17 @@ import {
   edgeSource,
   formatDiagramValue,
   gasVolumeUnit,
+  homeMissing,
+  homeText,
+  type HomeLine,
   missingHint,
   renderEdge,
   type ValueFormat,
 } from "../src/diagram-text";
+import { buildTree } from "../src/draft";
 import type { Block, Edge } from "../src/layout";
 import { localize } from "../src/localize";
-import type { HomeAssistant } from "../src/types";
+import type { HomeAssistant, HomeResult } from "../src/types";
 
 function hass(volume?: string): HomeAssistant {
   return {
@@ -174,5 +178,71 @@ describe("devicesCountText", () => {
   it("says one device or counts them", () => {
     expect(devicesCountText(1, t, hass())).toBe("1 device");
     expect(devicesCountText(1200, t, hass())).toBe("1,200 devices");
+  });
+});
+
+describe("homeText", () => {
+  function line(extra: Partial<HomeLine> = {}): HomeLine {
+    return {
+      hass: hass(),
+      t,
+      format: (value) => `${value} W`,
+      name: (stat) => (stat === "sensor.home" ? "Home meter" : stat),
+      hasMeter: false,
+      tops: null,
+      ...extra,
+    };
+  }
+
+  function text(home: HomeResult | null, measured: number | null, extra: Partial<HomeLine> = {}): string {
+    const div = document.createElement("div");
+    render(homeText(home, measured, line(extra)), div);
+    return [...div.querySelectorAll("span")].map((span) => span.textContent).join(" | ");
+  }
+
+  const home = (extra: Partial<HomeResult>): HomeResult => ({
+    value: null,
+    basis: null,
+    stale: null,
+    untracked: null,
+    ...extra,
+  });
+
+  it("names a stale home meter", () => {
+    expect(text(home({ stale: "sensor.home" }), 100)).toBe("Home meter: data not recent enough");
+  });
+
+  it("shows the home consumption, measured or calculated", () => {
+    expect(text(home({ value: 500, basis: "measured" }), 100)).toBe("500 W measured");
+    expect(text(home({ value: 500, basis: "calculated" }), 100)).toBe("500 W calculated");
+  });
+
+  it("falls back to the sum of the devices, but not with a home meter", () => {
+    expect(text(null, 100)).toBe("100 W measured");
+    expect(text(null, 100, { hasMeter: true })).toBe("");
+    expect(text(null, null)).toBe("");
+  });
+
+  it("adds the covered share only with a home value and the share switched on", () => {
+    const tops = () => [200, 50];
+    expect(text(home({ value: 500, basis: "measured" }), 250, { tops })).toBe("500 W measured | 50% covered by devices");
+    expect(text(null, 250, { tops })).toBe("250 W measured");
+    expect(text(home({ value: 500, basis: "measured" }), 250)).toBe("500 W measured");
+  });
+});
+
+describe("homeMissing", () => {
+  it("lists the top-level devices without a value only", () => {
+    const roots = buildTree([
+      { stat_consumption: "sensor.tv" },
+      { stat_consumption: "sensor.fridge" },
+      { stat_consumption: "sensor.lamp", included_in_stat: "sensor.tv" },
+    ]);
+    const values = new Map<string, number | null>([
+      ["sensor.tv", null],
+      ["sensor.fridge", 5],
+      ["sensor.lamp", null],
+    ]);
+    expect(homeMissing(roots, values)).toEqual(["sensor.tv"]);
   });
 });

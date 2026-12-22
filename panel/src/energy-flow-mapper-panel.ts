@@ -51,6 +51,8 @@ import {
   edgeSource,
   formatDiagramValue,
   gasVolumeUnit,
+  homeMissing,
+  homeText,
   missingHint,
   renderEdge,
 } from "./diagram-text";
@@ -74,7 +76,6 @@ import {
   GAS_PLACEHOLDER_ROLES,
 } from "./layout";
 import {
-  coverageText,
   errorText,
   formatDateTime,
   formatEnergy,
@@ -1074,9 +1075,7 @@ export class EnergyFlowMapperPanel extends LitElement {
   _missingFor(stat: string, devices: Device[], values = this._values(devices)): string[] {
     const roots = buildTree(devices);
     if (stat === HOME_ID) {
-      return this._home()?.value != null
-        ? roots.filter((n) => (values.get(n.stat) ?? null) === null).map((n) => n.stat)
-        : [];
+      return this._home()?.value != null ? homeMissing(roots, values) : [];
     }
     return untrackedMissing(roots, values).get(stat) ?? [];
   }
@@ -3860,25 +3859,14 @@ export class EnergyFlowMapperPanel extends LitElement {
 
   /** Subtitle of Home: the home consumption, or the sum of the top-level devices. */
   private _homeText(measured: number | null): TemplateResult | typeof nothing {
-    const home = this._home();
-    if (home?.stale) {
-      return html`<span class="sub">${this._t("home_stale", { name: this._name(home.stale) })}</span>`;
-    }
-    // With a home meter, the sum of the devices is no measurement of Home.
-    if (home?.value == null && this._tab === "electricity" && this.draftSources.some((s) => s.type === "home")) {
-      return nothing;
-    }
-    const [key, value] =
-      home?.value != null
-        ? ([home.basis === "calculated" ? "home_calculated" : "home_measured", home.value] as const)
-        : (["home_measured", measured] as const);
-    if (value === null) {
-      return nothing;
-    }
-    const ratio = this._coverage ? this._coverageRatio() : null;
-    return html`<span class="sub">${this._t(key, { power: this._formatValue(value) })}</span>${ratio === null
-        ? nothing
-        : html`<span class="sub coverage">${coverageText(this.hass, ratio)}</span>`}`;
+    return homeText(this._home(), measured, {
+      hass: this.hass,
+      t: (key, placeholders) => this._t(key, placeholders),
+      format: (value) => this._formatValue(value),
+      name: (stat) => this._name(stat),
+      hasMeter: this._tab === "electricity" && this.draftSources.some((s) => s.type === "home"),
+      tops: this._coverage ? () => this._tops() : null,
+    });
   }
 
   /** Share of Home the top-level devices cover, or null without one. */

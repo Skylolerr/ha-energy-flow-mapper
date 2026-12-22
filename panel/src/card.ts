@@ -14,7 +14,6 @@ import {
 } from "./card-config";
 import {
   buildTree,
-  coverage,
   homeNow,
   rateValue,
   sourceNow,
@@ -41,12 +40,13 @@ import {
   edgeSource,
   formatDiagramValue,
   gasVolumeUnit,
+  homeMissing,
+  homeText,
   missingHint,
   renderEdge,
 } from "./diagram-text";
 import { typeIcon } from "./icons";
 import {
-  coverageText,
   errorText,
   haIssueText,
   hasKey,
@@ -520,10 +520,7 @@ export class EnergyFlowMapperCardView extends LitElement {
     const missing = untrackedMissing(roots, values);
     if (home?.value != null) {
       rest.set(HOME_ID, home.untracked);
-      missing.set(
-        HOME_ID,
-        roots.filter((n) => (values.get(n.stat) ?? null) === null).map((n) => n.stat),
-      );
+      missing.set(HOME_ID, homeMissing(roots, values));
     }
     const sources =
       config.show_sources && !config.root
@@ -732,29 +729,15 @@ export class EnergyFlowMapperCardView extends LitElement {
 
   /** Subtitle of Home: the home consumption, or the sum of the top-level devices. */
   private _homeText(measured: number | null, home: HomeResult | null): TemplateResult | typeof nothing {
-    if (home?.stale) {
-      const name = this._data?.sources.find((s) => s.stat === home.stale)?.name ?? home.stale;
-      return html`<span class="sub">${this._t("home_stale", { name })}</span>`;
-    }
-    // With a home meter, the sum of the devices is no measurement of Home.
-    const meter = !this.config?.root && (this._data?.sources ?? []).some((s) => s.role === "home");
-    if (home?.value == null && meter) {
-      return nothing;
-    }
-    const [key, value] =
-      home?.value != null
-        ? ([home.basis === "calculated" ? "home_calculated" : "home_measured", home.value] as const)
-        : (["home_measured", measured] as const);
-    if (value === null) {
-      return nothing;
-    }
-    const ratio =
-      this.config?.show_coverage && home?.value != null && !this.config.root
-        ? coverage(home.value, this._tops())
-        : null;
-    return html`<span class="sub">${this._t(key, { power: this._format(value) })}</span>${ratio === null
-        ? nothing
-        : html`<span class="sub coverage">${coverageText(this.hass, ratio)}</span>`}`;
+    const root = !!this.config?.root;
+    return homeText(home, measured, {
+      hass: this.hass,
+      t: (key, placeholders) => this._t(key, placeholders),
+      format: (value) => this._format(value),
+      name: (stat) => this._data?.sources.find((s) => s.stat === stat)?.name ?? stat,
+      hasMeter: !root && (this._data?.sources ?? []).some((s) => s.role === "home"),
+      tops: this.config?.show_coverage && !root ? () => this._tops() : null,
+    });
   }
 
   /** Values of the top-level devices of the list. */
