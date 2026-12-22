@@ -265,11 +265,22 @@ def _table(name: str, factors: Mapping[str, float]) -> str:
     return f"{{% set {name} = {{{items}}} %}}"
 
 
+def _offset_text(offset: float) -> str:
+    """Return the offset as the tail of an expression: ` + 5`, ` - 12.345`.
+
+    A whole number is written without a fraction, any other rounded to the
+    decimals of the energy; a negative one is subtracted.
+    """
+    size = round(abs(offset), ENERGY_DECIMALS)
+    text = repr(int(size)) if size == int(size) else repr(size)
+    return f" {'+' if offset > 0 else '-'} {text}"
+
+
 def _template(
     terms: list[_Term],
     *,
     energy: bool,
-    offset: int = 0,
+    offset: float = 0,
     guard: str = "",
     floor: str = "",
 ) -> str:
@@ -293,7 +304,7 @@ def _template(
         else:
             expression += f" {'+' if term.coef > 0 else '-'} {scaled}"
     if offset:
-        expression += f" + {offset}"
+        expression += _offset_text(offset)
     sets = table + "".join(part[0] for part in parts)
     check = " and ".join([part[1] for part in parts] + ([guard] if guard else []))
     if floor:
