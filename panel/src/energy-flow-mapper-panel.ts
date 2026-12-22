@@ -2077,6 +2077,17 @@ export class EnergyFlowMapperPanel extends LitElement {
     };
   }
 
+  /** The drop classes of a target: "drop" while hovered, "can-drop" while something may drop there. */
+  private _dropClass(target: string): string {
+    return `${this._dropTarget === target ? "drop" : ""} ${this._dragged && this._canDrop(target) ? "can-drop" : ""}`;
+  }
+
+  /** A drag ended, dropped or not. */
+  private _endDrag = (): void => {
+    this._dragged = null;
+    this._dropTarget = null;
+  };
+
   private _startDrag(event: DragEvent, dragged: Dragged): void {
     event.dataTransfer?.setData("text/plain", dragged.stat);
     if (event.dataTransfer) {
@@ -3958,10 +3969,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       case "home": {
         const drop = this._dragHandlers(HOME);
         return html`<div
-          class="block home ${this._dropTarget === HOME ? "drop" : ""} ${this._dragged &&
-          this._canDrop(HOME)
-            ? "can-drop"
-            : ""}"
+          class="block home ${this._dropClass(HOME)}"
           style=${style}
           @dragover=${drop.over}
           @dragleave=${drop.leave}
@@ -3993,11 +4001,7 @@ export class EnergyFlowMapperPanel extends LitElement {
             : [];
         const drop = key ? this._dragHandlers(key) : null;
         return html`<button
-          class="block source ${block.kind} ${key && this._dropTarget === key ? "drop" : ""} ${key &&
-          this._dragged &&
-          this._canDrop(key)
-            ? "can-drop"
-            : ""}"
+          class="block source ${block.kind} ${key ? this._dropClass(key) : ""}"
           style="${style};--source-color:${SOURCE_COLORS[role] ?? "var(--divider-color)"}"
           title=${this._t("sources_hint")}
           data-role=${role}
@@ -4053,10 +4057,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       data-at=${at}
       title=${this._t("solar_block_placed_title")}
       @dragstart=${(e: DragEvent) => this._startDrag(e, { kind: "solar", stat: solar })}
-      @dragend=${() => {
-        this._dragged = null;
-        this._dropTarget = null;
-      }}
+      @dragend=${this._endDrag}
       @click=${() => (this._dialog = { kind: "solar_place", solar, stat: at })}
     >
       ${icon("sun")}
@@ -4162,10 +4163,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       draggable="true"
       data-stat=${stat}
       @dragstart=${(e: DragEvent) => this._startDrag(e, { kind: "device", stat })}
-      @dragend=${() => {
-        this._dragged = null;
-        this._dropTarget = null;
-      }}
+      @dragend=${this._endDrag}
       @dragover=${handlers.over}
       @dragleave=${handlers.leave}
       @drop=${handlers.drop}
@@ -4277,10 +4275,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       draggable="true"
       data-group=${group.id}
       @dragstart=${(e: DragEvent) => this._startDrag(e, { kind: "group", stat: id })}
-      @dragend=${() => {
-        this._dragged = null;
-        this._dropTarget = null;
-      }}
+      @dragend=${this._endDrag}
       @dragover=${handlers.over}
       @dragleave=${handlers.leave}
       @drop=${handlers.drop}
@@ -4329,7 +4324,7 @@ export class EnergyFlowMapperPanel extends LitElement {
   private _renderFrame(frame: Frame): TemplateResult {
     const handlers = this._dragHandlers(frame.id);
     return html`<div
-      class="frame ${this._dropTarget === frame.id ? "drop" : ""} ${this._dragged && this._canDrop(frame.id) ? "can-drop" : ""}"
+      class="frame ${this._dropClass(frame.id)}"
       style=${this._blockStyle(frame)}
       data-group=${frame.group.id}
       @dragover=${handlers.over}
@@ -4511,10 +4506,7 @@ export class EnergyFlowMapperPanel extends LitElement {
           draggable="true"
           data-solar=${solar}
           @dragstart=${(e: DragEvent) => this._startDrag(e, { kind: "solar", stat: solar, free: true })}
-          @dragend=${() => {
-            this._dragged = null;
-            this._dropTarget = null;
-          }}
+          @dragend=${this._endDrag}
         >
           ${icon("sun")}
           <div class="candidate-text">
@@ -4559,10 +4551,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       draggable="true"
       data-stat=${c.stat}
       @dragstart=${(e: DragEvent) => this._startDrag(e, { kind: "candidate", stat: c.stat })}
-      @dragend=${() => {
-        this._dragged = null;
-        this._dropTarget = null;
-      }}
+      @dragend=${this._endDrag}
     >
       <div class="candidate-text">
         <span class="node-name">${c.name || c.stat}</span>
