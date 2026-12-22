@@ -183,6 +183,7 @@ export type HintCode =
   | "solar_term_high"
   // The panel's own hints of rest devices.
   | "rest_problem"
+  | "rest_power_lost"
   | "rest_removed_outside"
   | "rest_sync_failed";
 
@@ -194,8 +195,8 @@ export type HintCode =
  * {direction, hour, method, change_kwh, power_kwh?, input?, cause?};
  * `gross_unknown` {hour, minutes, input?}; at the solar source,
  * `solar_term_short` / `solar_term_high` {role, entity_id, day, term_kwh,
- * source_kwh}. The panel's own: `rest_problem` {problem, parent} at a rest
- * device; `rest_removed_outside` {rest} at Home; `rest_sync_failed` {rest} at
+ * source_kwh}. The panel's own: `rest_problem` {problem, parent} and
+ * `rest_power_lost` {parent} at a rest device; `rest_removed_outside` {rest} at Home; `rest_sync_failed` {rest} at
  * the rest device, or at Home when it is not in the draft.
  */
 export interface Hint {

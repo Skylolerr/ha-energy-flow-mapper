@@ -32,9 +32,7 @@ import {
   solarPlaces,
   SOLAR_AT_HOME,
   type SourceRow,
-  restInputs,
   restParent,
-  staleRests,
 } from "./draft";
 import { anonymize, diagramSize, diagramSvg, type ExportBlock, type ExportEdge, svgToPng } from "./export";
 import {
@@ -48,7 +46,17 @@ import {
   newGroupId,
 } from "./groups";
 import { icon, restIcon, typeIcon, typePath } from "./icons";
-import { REST_REASON_KEYS, restBlocked, restCheck, restChildren, type RestPrefs, restStats } from "./rest";
+import {
+  REST_REASON_KEYS,
+  type RestAuto,
+  restAuto,
+  restBlocked,
+  restCheck,
+  restChildren,
+  restPowerLost,
+  type RestPrefs,
+  restStats,
+} from "./rest";
 import {
   devicesCountText,
   edgeDashed,
@@ -196,18 +204,6 @@ export const TABS: Tab[] = ["electricity", "water", "gas"];
  * free sensors column).
  */
 type Dragged = { kind: "device" | "candidate" | "group" | "solar"; stat: string; free?: boolean };
-
-/**
- * What a save adds by itself for the rest devices, from the draft: the
- * removal of each rest device that lost its purpose (`removed`) and of the
- * power of each that can no longer have one (`power`). Not undo steps: the
- * save confirmation names them and sends them with the draft.
- */
-interface RestAuto {
-  changes: Change[];
-  removed: string[];
-  power: string[];
-}
 
 type Dialog =
   | { kind: "actions"; stat: string }
@@ -2525,56 +2521,14 @@ export class EnergyFlowMapperPanel extends LitElement {
     }
   }
 
-  /**
-   * The parent a rest device had before this draft: in the saved settings,
-   * else where the draft added it; null for Home. Removing a parent in the
-   * draft hands its children on to its own parent, the rest device too, but
-   * the rest device was that parent's rest.
-   */
-  private _restOrigin(stat: string): string | null {
-    const saved = (this._snapshot?.prefs.device_consumption ?? []).find((d) => d.stat_consumption === stat);
-    if (saved !== undefined) {
-      return saved.included_in_stat ?? null;
-    }
-    const added = [...this._changes]
-      .reverse()
-      .find(
-        (c): c is Extract<Change, { type: "add" }> =>
-          c.type === "add" && c.stat === stat && (c.kind ?? "electricity") === "electricity",
-      );
-    return added?.parent ?? null;
-  }
-
-  /**
-   * The changes a save adds for the rest devices of the draft: each rest
-   * device that lost its purpose goes (`staleRests`, or its parent left the
-   * draft), and each that can no longer calculate its power loses it.
-   */
+  /** The changes a save adds for the rest devices of the draft (see `restAuto`). */
   _restAuto(): RestAuto {
-    const prefs = this._restPrefs();
-    const rests = [...this._rests()];
-    const devices = prefs.device_consumption ?? [];
-    const present = new Set(devices.map((d) => d.stat_consumption));
-    const stale = new Set(staleRests(prefs, rests));
-    const removed: string[] = [];
-    const power: string[] = [];
-    for (const device of devices) {
-      const stat = device.stat_consumption;
-      if (!rests.includes(stat) || removed.includes(stat) || power.includes(stat)) {
-        continue;
-      }
-      const origin = this._restOrigin(stat);
-      if (stale.has(stat) || (origin !== null && !present.has(origin))) {
-        removed.push(stat);
-      } else if (device.stat_rate && restInputs(prefs, restParent(device), rests).power === null) {
-        power.push(stat);
-      }
-    }
-    const changes: Change[] = [
-      ...removed.map((stat): Change => ({ type: "remove", stat, ...kindField("electricity") })),
-      ...power.map((stat): Change => ({ type: "set_rate", stat, stat_rate: null, ...kindField("electricity") })),
-    ];
-    return { changes, removed, power };
+    return restAuto(
+      this._restPrefs(),
+      this._snapshot?.prefs.device_consumption ?? [],
+      this._changes,
+      [...this._rests()],
+    );
   }
 
   /** The lines of the save confirmation for what the save adds for rest devices. */
@@ -2584,15 +2538,17 @@ export class EnergyFlowMapperPanel extends LitElement {
     }
     const devices = this.draftOf("electricity");
     const name = (stat: string) => this._name(stat, devices);
-    const parent = (stat: string) => {
+    const powerLine = (stat: string) => {
       const device = devices.find((d) => d.stat_consumption === stat);
-      return this._restParentName(device ? restParent(device) : HOME_ID);
+      const parent = device ? restParent(device) : HOME_ID;
+      // Home's power needs the home meter's power sensor and one on every top-level device.
+      return parent === HOME_ID
+        ? this._t("rest_auto_power_removed_home", { name: name(stat) })
+        : this._t("rest_auto_power_removed", { name: name(stat), parent: this._restParentName(parent) });
     };
     return html`<ul class="rest-auto">
       ${auto.removed.map((stat) => html`<li>${this._t("rest_auto_removed", { name: name(stat) })}</li>`)}
-      ${auto.power.map(
-        (stat) => html`<li>${this._t("rest_auto_power_removed", { name: name(stat), parent: parent(stat) })}</li>`,
-      )}
+      ${auto.power.map((stat) => html`<li>${powerLine(stat)}</li>`)}
     </ul>`;
   }
 
@@ -2659,10 +2615,26 @@ export class EnergyFlowMapperPanel extends LitElement {
   }
 
   /**
+   * Whether the saved settings give the rest device `stat` a power sensor its
+   * formula can no longer calculate (changed outside the panel), and the
+   * draft still does: the next save removes it (`restAuto`).
+   */
+  private _restPowerLost(stat: string): boolean {
+    const prefs = this._snapshot?.prefs;
+    const saved: RestPrefs = {
+      energy_sources: prefs?.energy_sources ?? [],
+      device_consumption: prefs?.device_consumption ?? [],
+    };
+    const rests = restStats(this._snapshot?.rest, saved.device_consumption);
+    return restPowerLost(saved, stat, rests) && restPowerLost(this._restPrefs(), stat, [...this._rests()]);
+  }
+
+  /**
    * The panel's hints of rest devices at a block: a rest device's problem
-   * (saved settings), at Home each rest device removed outside the panel
-   * that the draft does not add again (R7), and a failed update at its rest
-   * device, or at Home when the draft has no such device.
+   * (saved settings) or a power it can no longer calculate, at Home each rest
+   * device removed outside the panel that the draft does not add again (R7),
+   * and a failed update at its rest device, or at Home when the draft has no
+   * such device.
    */
   private _restHints(stat: string): Hint[] {
     if (this._tab !== "electricity") {
@@ -2675,6 +2647,9 @@ export class EnergyFlowMapperPanel extends LitElement {
     const entry = stat !== "removed_outside" ? status?.[stat] : undefined;
     if (entry !== undefined && !Array.isArray(entry) && entry.problem && present.has(stat)) {
       hints.push(hint("rest_problem", { problem: entry.problem, parent: entry.parent }));
+    }
+    if (entry !== undefined && !Array.isArray(entry) && present.has(stat) && this._restPowerLost(stat)) {
+      hints.push(hint("rest_power_lost", { parent: entry.parent }));
     }
     if (stat === HOME_ID) {
       const removed = Array.isArray(status?.removed_outside) ? status.removed_outside : [];

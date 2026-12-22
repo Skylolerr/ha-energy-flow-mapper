@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { restBlocked, restCheck, restChildren, restStats } from "../src/rest";
-import type { Device, StatInfo } from "../src/types";
+import { applyDraft, replaceChanges } from "../src/draft";
+import { restAuto, restBlocked, restCheck, restChildren, restOrigin, restPowerLost, restStats } from "../src/rest";
+import type { Change, Device, StatInfo } from "../src/types";
 
 const devices: Device[] = [
   { stat_consumption: "sensor.kitchen", stat_rate: "sensor.kitchen_power" },
@@ -58,5 +59,79 @@ describe("restCheck and restBlocked", () => {
     expect(restBlocked(portal, "sensor.kitchen", [], none)).toBe("external");
     const odd = { ...prefs, device_consumption: [devices[0], { ...devices[1], stat_rate: "Oven power" }] };
     expect(restCheck(odd, "sensor.kitchen", [], none)).toMatchObject({ power: null, powerReason: "no_power" });
+  });
+});
+
+describe("restOrigin and restAuto", () => {
+  const rests = ["sensor.kitchen_rest"];
+  const drafted = (changes: Change[]) => ({
+    energy_sources: prefs.energy_sources,
+    device_consumption: applyDraft(devices, [], changes).devices,
+  });
+
+  it("knows the parent a rest had before the draft", () => {
+    expect(restOrigin("sensor.kitchen_rest", devices, [])).toBe("sensor.kitchen");
+    // Added in this draft: the parent of its add.
+    expect(restOrigin("sensor.new_rest", devices, [{ type: "add", stat: "sensor.new_rest", parent: "sensor.oven" }])).toBe(
+      "sensor.oven",
+    );
+    expect(restOrigin("sensor.new_rest", devices, [{ type: "add", stat: "sensor.new_rest", parent: null }])).toBeNull();
+    // A replace moves the rest to the new meter; the latest move wins.
+    const moved: Extract<Change, { type: "move" }>[] = [
+      { type: "move", stat: "sensor.kitchen_rest", parent: "sensor.kitchen2" },
+    ];
+    expect(restOrigin("sensor.kitchen_rest", devices, moved)).toBe("sensor.kitchen2");
+    // Water and gas changes are not about it.
+    expect(restOrigin("sensor.kitchen_rest", devices, [{ ...moved[0], kind: "water" }])).toBe("sensor.kitchen");
+  });
+
+  it("removes a rest whose parent left or that has nothing to count", () => {
+    expect(restAuto(prefs, devices, [], rests)).toEqual({ changes: [], removed: [], power: [] });
+    const gone: Change[] = [{ type: "remove", stat: "sensor.kitchen" }];
+    expect(restAuto(drafted(gone), devices, gone, rests).removed).toEqual(["sensor.kitchen_rest"]);
+    const empty: Change[] = [{ type: "remove", stat: "sensor.oven" }];
+    expect(restAuto(drafted(empty), devices, empty, rests)).toEqual({
+      changes: [{ type: "remove", stat: "sensor.kitchen_rest" }],
+      removed: ["sensor.kitchen_rest"],
+      power: [],
+    });
+  });
+
+  it("keeps the rest of a replaced meter", () => {
+    const replaced = replaceChanges(devices, null, "sensor.kitchen", "sensor.kitchen2", {
+      kind: "electricity",
+      newRate: "sensor.kitchen2_power",
+    });
+    const draft = drafted(replaced);
+    expect(draft.device_consumption.find((d) => d.stat_consumption === "sensor.kitchen_rest")!.included_in_stat).toBe(
+      "sensor.kitchen2",
+    );
+    expect(restAuto(draft, devices, replaced, rests).removed).toEqual([]);
+    // Also a rest added in the same draft, then its parent replaced.
+    const base = devices.filter((d) => d.stat_consumption !== "sensor.kitchen_rest");
+    const add: Change = { type: "add", stat: "sensor.kitchen_rest", parent: "sensor.kitchen" };
+    const after = applyDraft(base, [], [add]).devices;
+    const changes = [add, ...replaceChanges(after, null, "sensor.kitchen", "sensor.kitchen2", { kind: "electricity" })];
+    const draft2 = { energy_sources: prefs.energy_sources, device_consumption: applyDraft(base, [], changes).devices };
+    expect(restAuto(draft2, base, changes, rests).removed).toEqual([]);
+  });
+
+  it("drops the power a rest can no longer have", () => {
+    const powered = devices.map((d) =>
+      d.stat_consumption === "sensor.kitchen_rest" ? { ...d, stat_rate: "sensor.kitchen_rest_power" } : d,
+    );
+    const withPower = { energy_sources: prefs.energy_sources, device_consumption: powered };
+    expect(restPowerLost(withPower, "sensor.kitchen_rest", rests)).toBe(false);
+    const added: Change[] = [{ type: "add", stat: "sensor.lamp", parent: "sensor.kitchen" }];
+    const draft = { energy_sources: prefs.energy_sources, device_consumption: applyDraft(powered, [], added).devices };
+    expect(restPowerLost(draft, "sensor.kitchen_rest", rests)).toBe(true);
+    expect(restAuto(draft, powered, added, rests)).toEqual({
+      changes: [{ type: "set_rate", stat: "sensor.kitchen_rest", stat_rate: null }],
+      removed: [],
+      power: ["sensor.kitchen_rest"],
+    });
+    // Without a power sensor there is nothing to drop.
+    expect(restPowerLost(prefs, "sensor.kitchen_rest", rests)).toBe(false);
+    expect(restPowerLost(prefs, "sensor.unknown", rests)).toBe(false);
   });
 });

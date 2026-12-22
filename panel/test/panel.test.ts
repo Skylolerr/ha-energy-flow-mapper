@@ -8013,4 +8013,84 @@ describe("rest devices", () => {
     await settle(el);
     expect(el._hintsFor(REST).some((h) => h.code === "rest_sync_failed")).toBe(false);
   });
+
+  it("keeps the rest device of a replaced meter", async () => {
+    const mock = savedRest();
+    const el = await mount(mock);
+    // The new meter takes the old one's children, the rest device included.
+    el._replace("sensor.server", "sensor.printer", "sensor.printer_power");
+    await settle(el);
+    expect(el.draft.find((d) => d.stat_consumption === REST)!.included_in_stat).toBe("sensor.printer");
+    await el._openConfirm();
+    await settle(el);
+    const sent = lastCall(mock, "energy_flow_mapper/validate")!.changes as Change[];
+    expect(sent).toEqual(el._changes);
+    expect(sent).not.toContainEqual({ type: "remove", stat: REST });
+    expect(dialogText(el)).not.toContain("no longer needed");
+
+    // A rest device added in this draft, then its parent replaced.
+    localStorage.clear();
+    const fresh = mockHass();
+    const snap = snapshot();
+    snap.stats[REST] = info(REST, "Server untracked", { stat_type: "template", created_helper: true });
+    snap.rest = { removed_outside: [REST] };
+    fresh.responses["energy_flow_mapper/get"] = snap;
+    const el2 = await mount(fresh);
+    el2._change({ type: "add", stat: REST, parent: "sensor.server" });
+    await settle(el2);
+    el2._replace("sensor.server", "sensor.printer", "sensor.printer_power");
+    await settle(el2);
+    await el2._openConfirm();
+    await settle(el2);
+    expect(lastCall(fresh, "energy_flow_mapper/validate")!.changes).not.toContainEqual({ type: "remove", stat: REST });
+  });
+
+  it("names why the rest device of Home loses its power", async () => {
+    const HOME_REST = "sensor.home_untracked";
+    const mock = mockHass();
+    const snap = snapshot();
+    snap.prefs.energy_sources.push({ type: "home", stat_energy_to: "sensor.main", stat_rate: "sensor.main_power" });
+    snap.prefs.device_consumption[2].stat_rate = "sensor.tv_power";
+    snap.prefs.device_consumption.push({ stat_consumption: HOME_REST, stat_rate: "sensor.home_untracked_power" });
+    snap.stats["sensor.main"] = info("sensor.main", "Main meter");
+    snap.stats[HOME_REST] = info(HOME_REST, "Home untracked", { stat_type: "template", created_helper: true });
+    snap.rest = { [HOME_REST]: { parent: "home", power: "sensor.home_untracked_power", problem: null }, removed_outside: [] };
+    mock.responses["energy_flow_mapper/get"] = snap;
+    const el = await mount(mock);
+    // A new top-level device without a power sensor.
+    el._change({ type: "add", stat: "sensor.attic" });
+    await settle(el);
+    await el._openConfirm();
+    await settle(el);
+    expect(lastCall(mock, "energy_flow_mapper/validate")!.changes).toContainEqual({
+      type: "set_rate",
+      stat: HOME_REST,
+      stat_rate: null,
+    });
+    expect(dialogText(el)).toContain(
+      "“Home untracked” can no longer calculate its power, because that needs a home meter with a power sensor and a power sensor on every top-level device: its power sensor is removed and the power helper deleted.",
+    );
+  });
+
+  it("hints at a power the saved settings can no longer calculate", async () => {
+    // Changed outside the panel: the Sonos lost its power sensor, the rest kept its power.
+    const mock = savedRest("sensor.server_untracked_power");
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    delete snap.prefs.device_consumption[1].stat_rate;
+    const el = await mount(mock);
+    const power = () => el._hintsFor(REST).filter((h) => h.code === "rest_power_lost");
+    expect(power()).toHaveLength(1);
+    expect(el._hintText(power()[0])).toBe(
+      "“Server untracked” cannot calculate its power any more, because Server & co or a device below it has no power sensor. The next save in the panel removes its power sensor and deletes the power helper.",
+    );
+    expect(node(el, REST).querySelector(".hint-mark")).not.toBeNull();
+    // Fixed in the draft (the Sonos gets its power back): the hint goes.
+    el._change({ type: "set_rate", stat: "sensor.sonos", stat_rate: "sensor.sonos_power" });
+    await settle(el);
+    expect(power()).toEqual([]);
+    // Settings that can calculate it have no hint.
+    localStorage.clear();
+    const fine = await mount(savedRest("sensor.server_untracked_power"));
+    expect(fine._hintsFor(REST).filter((h) => h.code === "rest_power_lost")).toEqual([]);
+  });
 });

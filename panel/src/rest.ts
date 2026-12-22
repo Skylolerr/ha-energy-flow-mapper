@@ -3,9 +3,9 @@
 // device can be made for a parent of the draft. Pure functions; the dialog,
 // its requests and the draft steps stay in the panel.
 
-import { countingRests, restInputs, type RestInputs } from "./draft";
+import { countingRests, restInputs, type RestInputs, restParent, staleRests } from "./draft";
 import type { StringKey } from "./localize";
-import type { Device, Prefs, RestStatus, StatInfo } from "./types";
+import type { Change, Device, Prefs, RestStatus, StatInfo } from "./types";
 
 /** Why no rest device can be made: a reason of `restInputs`, or one exists already. */
 export type RestReason = "no_parent" | "no_children" | "no_home" | "external" | "daily" | "exists";
@@ -90,4 +90,80 @@ export function restBlocked(
     return "exists";
   }
   return restCheck(prefs, parent, rests, info, daily).energyReason as RestReason | null;
+}
+
+/**
+ * The parent a rest device had before this draft, null for Home: the latest
+ * `move` of it in the draft (a rest device is never moved by hand, so that is
+ * a replace of its parent handing it to the new meter), else its parent in
+ * the saved devices, else where the draft added it. Removing a parent hands
+ * its children on to its own parent without a move, so the rest device keeps
+ * the removed parent here.
+ */
+export function restOrigin(stat: string, saved: readonly Device[], changes: readonly Change[]): string | null {
+  const own = changes.filter(
+    (c): c is Extract<Change, { type: "add" | "move" }> =>
+      (c.type === "add" || c.type === "move") && c.stat === stat && (c.kind ?? "electricity") === "electricity",
+  );
+  const moved = own.filter((c) => c.type === "move").at(-1);
+  if (moved !== undefined) {
+    return moved.parent ?? null;
+  }
+  const device = saved.find((d) => d.stat_consumption === stat);
+  if (device !== undefined) {
+    return device.included_in_stat ?? null;
+  }
+  return own.filter((c) => c.type === "add").at(-1)?.parent ?? null;
+}
+
+/** Whether the rest device `stat` has a power sensor that its formula can no longer calculate. */
+export function restPowerLost(prefs: RestPrefs, stat: string, rests: readonly string[]): boolean {
+  const device = (prefs.device_consumption ?? []).find((d) => d.stat_consumption === stat);
+  return !!device?.stat_rate && restInputs(prefs, restParent(device), rests).power === null;
+}
+
+/**
+ * What a save adds by itself for the rest devices of the draft: the removal
+ * of each rest device that lost its purpose (`removed`: `staleRests`, or its
+ * parent before the draft left it) and of the power of each that can no
+ * longer have one (`power`). Not undo steps: the save confirmation names them
+ * and sends them with the draft.
+ */
+export interface RestAuto {
+  changes: Change[];
+  removed: string[];
+  power: string[];
+}
+
+/** The `RestAuto` of the draft `prefs`, made by `changes` from the `saved` electricity devices. */
+export function restAuto(
+  prefs: RestPrefs,
+  saved: readonly Device[],
+  changes: readonly Change[],
+  rests: readonly string[],
+): RestAuto {
+  const devices = prefs.device_consumption ?? [];
+  const present = new Set(devices.map((d) => d.stat_consumption));
+  const stale = new Set(staleRests(prefs, rests));
+  const removed: string[] = [];
+  const power: string[] = [];
+  for (const stat of new Set(devices.map((d) => d.stat_consumption))) {
+    if (!rests.includes(stat)) {
+      continue;
+    }
+    const origin = restOrigin(stat, saved, changes);
+    if (stale.has(stat) || (origin !== null && !present.has(origin))) {
+      removed.push(stat);
+    } else if (restPowerLost(prefs, stat, rests)) {
+      power.push(stat);
+    }
+  }
+  return {
+    changes: [
+      ...removed.map((stat): Change => ({ type: "remove", stat })),
+      ...power.map((stat): Change => ({ type: "set_rate", stat, stat_rate: null })),
+    ],
+    removed,
+    power,
+  };
 }

@@ -66,7 +66,13 @@ export function hintEvent(hint: Hint): { hour?: string; day?: string } {
  * The panel's own hints: they go when their cause is gone (the solar is
  * counted once again, a rest device is fixed, removed or updated).
  */
-const PANEL_HINTS = new Set(["solar_elsewhere", "rest_problem", "rest_removed_outside", "rest_sync_failed"]);
+const PANEL_HINTS = new Set([
+  "solar_elsewhere",
+  "rest_problem",
+  "rest_power_lost",
+  "rest_removed_outside",
+  "rest_sync_failed",
+]);
 
 /** The text of each problem of a rest device, as `rest_status` names it. */
 const REST_PROBLEM_KEYS: Record<string, StringKey> = {
@@ -155,6 +161,10 @@ export function hintText(hint: Hint, names: HintNames): string {
         parent: parent === "home" ? t("home") : names.name(parent),
       });
     }
+    case "rest_power_lost":
+      return data.parent === "home"
+        ? t("rest_problem_power_home", { name: names.name(hint.stat) })
+        : t("rest_problem_power", { name: names.name(hint.stat), parent: names.name(String(data.parent ?? "")) });
     case "rest_removed_outside":
       return t("rest_removed_outside", { name: names.name(String(data.rest)) });
     case "rest_sync_failed":
