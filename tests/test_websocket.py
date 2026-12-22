@@ -873,6 +873,7 @@ async def test_card_looks_up_only_its_external_statistics(
                 "statistic_id": "portal:garden",
                 "name": "Garden portal",
                 "statistics_unit_of_measurement": "L",
+                "has_sum": True,
             }
         ]
 
@@ -885,7 +886,8 @@ async def test_card_looks_up_only_its_external_statistics(
         hass, {"device_consumption_water": [{"stat_consumption": "portal:garden"}]}
     )
     response = await send(hass_ws_client, hass, type=f"{DOMAIN}/card", kind="water")
-    assert calls == [{"statistic_type": "sum", "statistic_ids": {"portal:garden"}}]
+    # By ID without a type: the recorder refuses both once its cache misses.
+    assert calls == [{"statistic_ids": {"portal:garden"}}]
     assert response["result"]["devices"][0]["name"] == "Garden portal"
 
 
