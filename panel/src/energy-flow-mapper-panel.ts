@@ -56,7 +56,17 @@ import {
   missingHint,
   renderEdge,
 } from "./diagram-text";
-import { evidenceText, formatDay, formatDayTime, NO_EVIDENCE } from "./evidence";
+import { evidenceText, NO_EVIDENCE } from "./evidence";
+import {
+  canDismiss,
+  hintEvent,
+  hintReadme,
+  hintRole,
+  hintText,
+  isDismissed,
+  isSafetyNet,
+  signFixedByPower,
+} from "./hints";
 import "./solar-setup";
 import type { SolarCreatedDetail, SolarSetupContext, SolarSetupState } from "./solar-setup";
 import {
@@ -78,7 +88,6 @@ import {
 import {
   errorText,
   formatDateTime,
-  formatEnergy,
   formatFlow,
   formatGas,
   formatGasFlow,
@@ -145,29 +154,6 @@ const TYPE_MARKS_KEY = "energy_flow_mapper.helper_marks";
 const FREE_COLLAPSED_KEY = "energy_flow_mapper.free_collapsed";
 /** The unsaved draft of this browser, so leaving the panel does not lose it. */
 const DRAFT_KEY = "energy_flow_mapper.draft";
-/** The README on GitHub; hints link to its sections. */
-const README_URL = "https://github.com/Skylolerr/ha-energy-flow-mapper";
-/**
- * The safety-net hints: a dismissal names the event of its hint (this field
- * of `data`) and hides only that one, like the backend's `EVENT_KEYS`.
- */
-const EVENT_KEYS: Record<string, "hour" | "day"> = {
-  gross_off: "hour",
-  gross_unknown: "hour",
-  solar_term_short: "day",
-  solar_term_high: "day",
-};
-/**
- * The README section each safety-net hint links to. The README must keep
- * headings that give exactly these anchors.
- */
-export const README_ANCHORS = {
-  gross_off: "if-a-gross-meter-falls-or-jumps",
-  gross_off_input: "if-an-input-was-reset-or-replaced",
-  gross_unknown: "gaps-in-a-gross-meter",
-  solar_term: "solar-term-differs",
-} as const;
-
 interface KeptDraft {
   hash: string;
   changes: Change[];
@@ -1269,48 +1255,9 @@ export class EnergyFlowMapperPanel extends LitElement {
 
   // --- hints ------------------------------------------------------------------
 
-  /** The role a hint names (a source's power hint), or null. */
-  private _hintRole(hint: Hint): string | null {
-    const role = hint.data?.role;
-    return typeof role === "string" ? role : null;
-  }
-
-  /**
-   * Whether a hint can be dismissed: a safety-net hint only with its event,
-   * which the backend needs to keep the dismissal.
-   */
-  private _canDismiss(hint: Hint): boolean {
-    // The panel's own hint goes when the solar is counted once again.
-    if (hint.code === "solar_elsewhere") {
-      return false;
-    }
-    return EVENT_KEYS[hint.code] === undefined || Object.keys(this._hintEvent(hint)).length > 0;
-  }
-
-  /** The event a safety-net hint is about (`{hour}` or `{day}`), or nothing for other hints. */
-  private _hintEvent(hint: Hint): { hour?: string; day?: string } {
-    const key = EVENT_KEYS[hint.code];
-    const value = key === undefined ? undefined : hint.data?.[key];
-    return key !== undefined && typeof value === "string" ? { [key]: value } : {};
-  }
-
-  /**
-   * Whether an admin dismissed the hint: same code, tab and statistic, the
-   * same role (a dismissal without role only hides hints without one), and
-   * for a safety-net hint the same event: a new step, gap or day shows again.
-   */
+  /** Whether an admin dismissed the hint (see `isDismissed`). */
   _isDismissed(hint: Hint): boolean {
-    const role = this._hintRole(hint);
-    const key = EVENT_KEYS[hint.code];
-    const event = key === undefined ? undefined : this._hintEvent(hint)[key];
-    return this._dismissed.some(
-      (d) =>
-        d.code === hint.code &&
-        d.kind === hint.kind &&
-        d.stat === hint.stat &&
-        (d.role ?? null) === role &&
-        (key === undefined || (event !== undefined && d[key] === event)),
-    );
+    return isDismissed(hint, this._dismissed);
   }
 
   /** Whether a hint still fits the draft (the backend computed it for the saved settings). */
@@ -1328,14 +1275,14 @@ export class EnergyFlowMapperPanel extends LitElement {
         freeSolars(this.draftSources, this.draftOf("electricity"), inCircuits).some((solar) => !counted.has(solar))
       );
     }
-    if (this._signFixedByPower(hint)) {
+    if (signFixedByPower(hint)) {
       // Its fix is to set the device's power to none; the backend then stops comparing.
       return Boolean(this.draft.find((d) => d.stat_consumption === hint.stat)?.stat_rate);
     }
     if (hint.code !== "power_available") {
       return true;
     }
-    const role = this._hintRole(hint);
+    const role = hintRole(hint);
     if (role === null) {
       const device = this.draft.find((d) => d.stat_consumption === hint.stat);
       return device !== undefined && !device.stat_rate;
@@ -1352,11 +1299,11 @@ export class EnergyFlowMapperPanel extends LitElement {
   _hintsFor(stat: string, role?: string): Hint[] {
     const own = role === undefined ? this._solarElsewhereHints(stat) : [];
     return [...(this._snapshot?.hints ?? []), ...own].filter((hint) => {
-      const hintRole = this._hintRole(hint);
+      const named = hintRole(hint);
       return (
         hint.stat === stat &&
         hint.kind === this._tab &&
-        (role === undefined ? hintRole === null : hintRole === null || hintRole === role) &&
+        (role === undefined ? named === null : named === null || named === role) &&
         !this._isDismissed(hint) &&
         this._hintApplies(hint)
       );
@@ -1370,125 +1317,14 @@ export class EnergyFlowMapperPanel extends LitElement {
 
   /** The text of a hint. */
   _hintText(hint: Hint): string {
-    const data = hint.data ?? {};
-    const entity = typeof data.entity_id === "string" ? this._sensorName(data.entity_id) : "";
-    switch (hint.code) {
-      case "returned_energy":
-        return this._t(data.disabled === true ? "hint_returned_energy_disabled" : "hint_returned_energy", { entity });
-      case "daily_in_sum": {
-        const daily: string[] = Array.isArray(data.daily) ? data.daily.filter((s) => typeof s === "string") : [];
-        return this._t("hint_daily_in_sum", { names: daily.map((stat) => this._sensorName(stat)).join(", ") });
-      }
-      case "power_available":
-        return this._t(hint.kind === "electricity" ? "hint_power_available" : "hint_flow_available", { entity });
-      case "gross_off":
-        return this._grossOffText(hint);
-      case "gross_unknown": {
-        const input = typeof data.input === "string" ? data.input : null;
-        return [
-          this._t(data.method === "power" ? "hint_gross_unknown_power" : "hint_gross_unknown", {
-            meter: this._name(hint.stat),
-            length: this._minutesText(Number(data.minutes)),
-            ...this._hourText(data.hour),
-          }),
-          input === null
-            ? this._t("hint_gross_unknown_inputs")
-            : this._t("hint_gross_unknown_input", { input: this._sensorName(input) }),
-        ].join(" ");
-      }
-      case "solar_elsewhere":
-        return this._t("hint_solar_elsewhere", {
-          solar: this._solarName(String(data.solar)),
-          device: this._name(String(data.placed_at)),
-        });
-      case "solar_term_short":
-      case "solar_term_high":
-        return this._t(hint.code === "solar_term_short" ? "hint_solar_term_short" : "hint_solar_term_high", {
-          date: formatDay(this.hass, String(data.day ?? "")),
-          term: entity,
-          term_energy: formatEnergy(this.hass, Number(data.term_kwh)),
-          source_energy: formatEnergy(this.hass, Number(data.source_kwh)),
-        });
-      default:
-        return hint.code;
-    }
-  }
-
-  /** «14:00» and «23.11.» of a hint's hour, in Home Assistant's time zone. */
-  private _hourText(hour: unknown): { date: string; time: string } {
-    return typeof hour === "string" ? formatDayTime(this.hass, hour) : { date: "", time: "" };
-  }
-
-  /** «90 min», or from two hours on «5 h». */
-  private _minutesText(minutes: number): string {
-    return minutes < 120
-      ? this._t("hint_minutes", { count: formatNumber(this.hass, minutes) })
-      : this._t("hint_hours", { count: formatNumber(this.hass, minutes / 60, 1) });
-  }
-
-  /**
-   * A gross meter that left its gross power: what it counted in which hour,
-   * then the likely cause (`cause`, from the backend) and what to do.
-   */
-  private _grossOffText(hint: Hint): string {
-    const data = hint.data ?? {};
-    const change = Number(data.change_kwh);
-    const power = typeof data.power_kwh === "number" ? data.power_kwh : null;
-    const what = {
-      meter: this._name(hint.stat),
-      change: formatEnergy(this.hass, change),
-      drop: formatEnergy(this.hass, -change),
-      power: power === null ? "" : formatEnergy(this.hass, power),
-      ...this._hourText(data.hour),
-    };
-    const step =
-      change < 0
-        ? power === null
-          ? "hint_gross_off_down"
-          : "hint_gross_off_down_power"
-        : power === null
-          ? "hint_gross_off_counted"
-          : data.direction === "jump"
-            ? "hint_gross_off_more"
-            : "hint_gross_off_less";
-    return `${this._t(step, what)} ${this._t(this._grossOffCause(hint), {
-      input: typeof data.input === "string" ? this._sensorName(data.input) : "",
-    })}`;
-  }
-
-  /** The sentence of a gross_off hint's cause, with its way forward. */
-  private _grossOffCause(hint: Hint): StringKey {
-    const data = hint.data ?? {};
-    if (data.cause === "input") {
-      // A meter that counts both ways may also fall through export; a solar's counter may not.
-      return data.method === "net" && !this._isSolarMeter(String(data.input))
-        ? "hint_gross_off_input_net"
-        : "hint_gross_off_input";
-    }
-    if (data.cause === "solar_term") {
-      return "hint_gross_off_solar_term";
-    }
-    // A gross meter built from energy counters that went below 0 is built wrong.
-    if (data.method !== "power" && Number(data.change_kwh) < 0) {
-      return "hint_gross_off_below_zero";
-    }
-    if (data.cause === "sign") {
-      // From power counts its gross power: then the meter is wrong as well.
-      return data.method === "power" ? "hint_gross_off_sign_power" : "hint_gross_off_sign";
-    }
-    return "hint_gross_off_unclear";
-  }
-
-  /**
-   * Whether a gross_off hint says the gross power of a meter made of energy
-   * counters has the wrong sign: then setting the device's power to none is
-   * the fix (the meter is right, and the backend stops comparing).
-   */
-  private _signFixedByPower(hint: Hint): boolean {
-    const data = hint.data ?? {};
-    return (
-      hint.code === "gross_off" && data.cause === "sign" && data.method !== "power" && Number(data.change_kwh) >= 0
-    );
+    return hintText(hint, {
+      hass: this.hass,
+      t: (key, placeholders) => this._t(key, placeholders),
+      name: (stat) => this._name(stat),
+      sensorName: (entityId) => this._sensorName(entityId),
+      solarName: (stat) => this._solarName(stat),
+      isSolarMeter: (stat) => this._isSolarMeter(stat),
+    });
   }
 
   /**
@@ -1505,17 +1341,7 @@ export class EnergyFlowMapperPanel extends LitElement {
 
   /** The README section a hint links to, or null. */
   _hintReadme(hint: Hint): string | null {
-    switch (hint.code) {
-      case "gross_off":
-        return `${README_URL}#${hint.data?.cause === "input" ? README_ANCHORS.gross_off_input : README_ANCHORS.gross_off}`;
-      case "gross_unknown":
-        return `${README_URL}#${README_ANCHORS.gross_unknown}`;
-      case "solar_term_short":
-      case "solar_term_high":
-        return `${README_URL}#${README_ANCHORS.solar_term}`;
-      default:
-        return null;
-    }
+    return hintReadme(hint);
   }
 
   /**
@@ -1523,10 +1349,10 @@ export class EnergyFlowMapperPanel extends LitElement {
    * safety-net hint its event (it is hidden for that event only).
    */
   async _dismissHint(hint: Hint): Promise<void> {
-    if (!this.hass || !this._canDismiss(hint)) {
+    if (!this.hass || !canDismiss(hint)) {
       return;
     }
-    const role = this._hintRole(hint);
+    const role = hintRole(hint);
     try {
       const result = await this.hass.callWS<{ dismissed: DismissedHint[] }>({
         type: `${DOMAIN}/dismiss_hint`,
@@ -1534,7 +1360,7 @@ export class EnergyFlowMapperPanel extends LitElement {
         kind: hint.kind,
         stat: hint.stat,
         ...(role !== null ? { role } : {}),
-        ...this._hintEvent(hint),
+        ...hintEvent(hint),
       });
       this._dismissed = result.dismissed;
     } catch (err) {
@@ -4702,7 +4528,7 @@ export class EnergyFlowMapperPanel extends LitElement {
           ${this._t("hint_open_helper")}
         </button>`;
       case "power_available": {
-        const role = this._hintRole(hint);
+        const role = hintRole(hint);
         const target: PowerTarget =
           role === null ? { kind: "device", stat: hint.stat } : { kind: "source", stat: hint.stat, role: role as SourceRole };
         return html`<button class="primary" @click=${() => this._openPowerDialog(target, this._hintPreselect(hint))}>
@@ -4712,7 +4538,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       case "gross_off":
         // A wrong sign of a meter made of energy counters: its power can be set to none.
         // From power counts its gross power, and a meter below 0 is built wrong: no button.
-        return this._signFixedByPower(hint)
+        return signFixedByPower(hint)
           ? html`<button class="primary" @click=${() => this._openPowerDialog({ kind: "device", stat: hint.stat })}>
               ${this._t("power_sensor")}
             </button>`
@@ -4741,7 +4567,7 @@ export class EnergyFlowMapperPanel extends LitElement {
    * negative, so the admin chooses the sensor and its variant.
    */
   _hintPreselect(hint: Hint): string | undefined {
-    const role = this._hintRole(hint);
+    const role = hintRole(hint);
     if (role !== null && POWER_CONFIG_ROLES.has(role)) {
       return undefined;
     }
@@ -4767,9 +4593,9 @@ export class EnergyFlowMapperPanel extends LitElement {
           </p>
           <div class="dialog-actions">
             ${this._hintAction(hint)}
-            ${this._canDismiss(hint)
+            ${canDismiss(hint)
               ? html`<button
-                  title=${this._t(EVENT_KEYS[hint.code] ? "hint_dismiss_event_title" : "hint_dismiss_title")}
+                  title=${this._t(isSafetyNet(hint) ? "hint_dismiss_event_title" : "hint_dismiss_title")}
                   @click=${() => void this._dismissHint(hint)}
                 >
                   ${this._t("hint_dismiss")}

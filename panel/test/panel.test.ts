@@ -7,12 +7,12 @@ import {
   MAX_ZOOM,
   MIN_ZOOM,
   PANEL_TAG,
-  README_ANCHORS,
   TOAST_MS,
   assignRole,
   TOUCH_DRAG_LIFT,
   TOUCH_DRAG_SCALE,
 } from "../src/energy-flow-mapper-panel";
+import { README_ANCHORS } from "../src/hints";
 import type {
   BackupEntry,
   Change,
