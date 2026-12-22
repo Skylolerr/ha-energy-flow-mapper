@@ -375,6 +375,7 @@ export const en = {
   error_sum_not_possible: "{entity} cannot be summed: it needs to be a sensor with the right device class and a total or total-increasing state class.",
   error_sum_state_classes_differ: "The sensors do not all have the same state class (total or total increasing), so their sum would not be accepted as a meter.",
   error_sum_failed: "The sum meter could not be created.",
+  error_sum_member_rest: "{entity} is the untracked consumption of a device (a rest device). It cannot be part of a sum: the sum would count itself.",
   error_sum_with_solar: "{entity} is a solar meter or holds one. A sum meter with a solar needs the guided setup “Solar feeds in here…” instead.",
   error_template_failed: "The template helper for the meter could not be created.",
   error_returned_disabled: "The returned energy sensor {entity_id} is disabled. Enable it in its entity settings in Home Assistant first.",

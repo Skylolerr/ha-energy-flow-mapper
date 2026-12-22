@@ -377,6 +377,7 @@ export const it: Translations = {
   error_sum_not_possible: "{entity} non può essere sommato: deve essere un sensore con la classe di dispositivo corretta e la classe di stato total o total_increasing.",
   error_sum_state_classes_differ: "I sensori non hanno tutti la stessa classe di stato (total o total_increasing); la loro somma non sarebbe quindi accettata come contatore.",
   error_sum_failed: "Non è stato possibile creare il contatore somma.",
+  error_sum_member_rest: "{entity} è il consumo non monitorato di un dispositivo (un dispositivo resto). Non può far parte di una somma: la somma conterebbe sé stessa.",
   error_sum_with_solar: "{entity} è un contatore solare o ne contiene uno. Un contatore somma con un impianto solare richiede invece la configurazione guidata «Il solare immette qui…».",
   error_template_failed: "Non è stato possibile creare l’helper template del contatore.",
   error_returned_disabled: "Il sensore dell’energia immessa {entity_id} è disattivato. Attivalo prima nelle impostazioni della sua entità in Home Assistant.",

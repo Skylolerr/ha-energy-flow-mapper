@@ -30,6 +30,11 @@ export interface SumContext {
   /** What the backend judged a member: a solar (or part of one) or one that holds a solar. */
   solarHolds: Record<string, "solar" | "holder">;
   info: (stat: string) => StatInfo | undefined;
+  /**
+   * The rest devices of the tab: never in a sum. A sum that held one would
+   * become its parent, and the rest would count the sum minus itself.
+   */
+  rests?: ReadonlySet<string>;
 }
 
 /** The members a sum dialog opens with or adds. */
@@ -55,10 +60,11 @@ export function emptySumCheck(): SumCheck {
   return { evidence: {}, failed: [], pending: [] };
 }
 
-/** The sensors of a sum: every device of the group (fixed), then the added ones. */
+/** The sensors of a sum: every device of the group (fixed), then the added ones; no rest device. */
 export function sumMembers(ctx: SumContext, dialog: SumMembersOf): { fixed: string[]; all: string[] } {
-  const fixed = dialog.group !== null ? groupDevices(ctx.groups, dialog.group) : [];
-  return { fixed, all: [...fixed, ...dialog.added.filter((stat) => !fixed.includes(stat))] };
+  const rest = (stat: string) => ctx.rests?.has(stat) === true;
+  const fixed = dialog.group !== null ? groupDevices(ctx.groups, dialog.group).filter((stat) => !rest(stat)) : [];
+  return { fixed, all: [...fixed, ...dialog.added.filter((stat) => !fixed.includes(stat) && !rest(stat))] };
 }
 
 /** The real parent of the new meter: the group's, or that of the device it was opened from. */
@@ -266,7 +272,9 @@ export function sumOptions(ctx: SumContext, dialog: SumMembersOf): string[] {
       inSum.every((member) => !below.has(member) && !subtree(devices, member).has(stat))
     );
   };
-  const options = devices.map((d) => d.stat_consumption).filter(fits);
+  const options = devices
+    .map((d) => d.stat_consumption)
+    .filter((stat) => ctx.rests?.has(stat) !== true && fits(stat));
   for (const row of sourceRows(ctx.sources, ctx.tab)) {
     if (row.role !== "home" && !all.includes(row.stat) && !options.includes(row.stat)) {
       options.push(row.stat);

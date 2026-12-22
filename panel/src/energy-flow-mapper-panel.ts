@@ -1196,7 +1196,7 @@ export class EnergyFlowMapperPanel extends LitElement {
    */
   _suggestGroups(): void {
     const changes = areaGroups(
-      this.draft,
+      this.draft.filter((d) => !this._isRest(d.stat_consumption)),
       this._groups,
       this._snapshot?.stats ?? {},
       (area) => area,
@@ -1773,12 +1773,12 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (dragged === null) {
       return false;
     }
-    if (dragged.kind === "solar") {
-      return !target.startsWith(SOURCE_TARGET) && this._solarDrop(dragged.stat, this._solarTarget(target)) !== null;
-    }
-    // A rest device takes no children and moves only with its parent.
+    // A rest device takes no children or solar and moves only with its parent.
     if (this._isRest(target) || (dragged.kind === "device" && this._isRest(dragged.stat))) {
       return false;
+    }
+    if (dragged.kind === "solar") {
+      return !target.startsWith(SOURCE_TARGET) && this._solarDrop(dragged.stat, this._solarTarget(target)) !== null;
     }
     if (target.startsWith(SOURCE_TARGET)) {
       if (dragged.kind === "device") {
@@ -1842,7 +1842,9 @@ export class EnergyFlowMapperPanel extends LitElement {
     // The group and the groups inside it move together.
     const moving = new Set(groups.filter((g) => within(groups, g, group.id)).map((g) => g.id));
     const members = groupDevices(groups, group.id);
+    // A rest device moves only with its parent, so its group stays at that parent.
     const movable = (to: string | null) =>
+      !members.some((stat) => this._isRest(stat)) &&
       members.every((stat) => canMove(devices, stat, to)) &&
       !groups.some((g) => !moving.has(g.id) && g.parent === to && groups.some((m) => moving.has(m.id) && m.name === g.name));
     if (into !== undefined) {
@@ -2261,6 +2263,7 @@ export class EnergyFlowMapperPanel extends LitElement {
   /** What the sum dialog's checks read: the draft and the last load. */
   private _sumContext(): SumContext {
     return {
+      rests: this._tab === "electricity" ? this._rests() : new Set(),
       hass: this.hass,
       t: (key, placeholders) => this._t(key, placeholders),
       tab: this._tab,
@@ -2627,6 +2630,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     return (
       this._tab === "electricity" &&
       this._hasSolar() &&
+      !this._isRest(stat) &&
       this.draft.some((d) => d.stat_consumption === stat)
     );
   }
@@ -2924,7 +2928,8 @@ export class EnergyFlowMapperPanel extends LitElement {
 
   /** What dropping the block of `solar` on `target` does (`solarDrop`), on the electricity tab. */
   _solarDrop(solar: string, target: string): "place" | "setup" | null {
-    if (this._tab !== "electricity") {
+    // A rest device is a calculated rest: no solar feeds into it.
+    if (this._tab !== "electricity" || this._isRest(target)) {
       return null;
     }
     return solarDrop(
@@ -4132,6 +4137,10 @@ export class EnergyFlowMapperPanel extends LitElement {
 
   /** Add a block (device statistic or group block id) to the selection, or take it out. */
   _toggleMulti(id: string): void {
+    // A rest device joins no group: a group that moves would take it along.
+    if (this._isRest(id)) {
+      return;
+    }
     const next = new Set(this._multi);
     if (next.has(id)) {
       next.delete(id);

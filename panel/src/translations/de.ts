@@ -377,6 +377,7 @@ export const de: Translations = {
   error_sum_not_possible: "{entity} kann nicht summiert werden: Es muss ein Sensor mit der passenden Geräteklasse und der Zustandsklasse total oder total_increasing sein.",
   error_sum_state_classes_differ: "Die Sensoren haben nicht alle dieselbe Zustandsklasse (total oder total_increasing), darum würde ihre Summe nicht als Zähler akzeptiert.",
   error_sum_failed: "Der Summen-Zähler konnte nicht erstellt werden.",
+  error_sum_member_rest: "{entity} ist der nicht erfasste Verbrauch eines Geräts (ein Restgerät). Es kann nicht Teil einer Summe sein: Die Summe würde sich selbst zählen.",
   error_sum_with_solar: "{entity} ist ein Solarzähler oder enthält einen. Ein Summen-Zähler mit einer Solaranlage braucht stattdessen die geführte Einrichtung «Solar speist hier ein…».",
   error_template_failed: "Der Template-Helfer für den Zähler konnte nicht erstellt werden.",
   error_returned_disabled: "Der Sensor für zurückgespeiste Energie {entity_id} ist deaktiviert. Aktiviere ihn zuerst in seinen Entitätseinstellungen in Home Assistant.",

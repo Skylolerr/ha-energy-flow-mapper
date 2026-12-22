@@ -7652,7 +7652,14 @@ describe("rest devices", () => {
     drag(node(el, "sensor.tv"), rest);
     await settle(el);
     expect(el._changes).toEqual([]);
+    // While something is dragged: a device, a free sensor or a solar.
+    el._dragged = { kind: "device", stat: "sensor.tv" };
     expect(el._canDrop(REST)).toBe(false);
+    expect(el._canDrop("sensor.sonos")).toBe(true);
+    el._dragged = { kind: "candidate", stat: "sensor.printer" };
+    expect(el._canDrop(REST)).toBe(false);
+    expect(el._canDrop("sensor.sonos")).toBe(true);
+    el._dragged = null;
     // Nor is it a target of "Move".
     el._dialog = { kind: "move", stat: "sensor.tv" };
     await settle(el);
@@ -7720,6 +7727,68 @@ describe("rest devices", () => {
     await settle(el3);
     expect(el3._changes).toEqual([]);
     expect(text(el3)).toContain("This is not a rest device made by Energy Flow Mapper");
+  });
+
+  it("keeps rest devices out of sums", async () => {
+    const mock = savedRest();
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    snap.groups = {
+      electricity: [{ id: "g1", name: "Media", parent: "sensor.server", group: null, members: ["sensor.sonos", REST] }],
+    };
+    const el = await mount(mock);
+    // A group's sum leaves its rest device out.
+    el._openSum({ group: "g1" });
+    await settle(el);
+    const members = () => [...dialogEl(el).querySelectorAll<HTMLElement>(".sum-member")].map((m) => m.dataset.stat);
+    expect(members()).toEqual(["sensor.sonos"]);
+    // A free sum does not offer it.
+    el._openSum({ origin: "sensor.tv" });
+    await settle(el);
+    dialogButton(el, "Add sensor").click();
+    await settle(el);
+    const offered = [...dialogEl(el).querySelectorAll<HTMLElement>("button.target")].map((b) => b.dataset.target);
+    expect(offered).toContain("sensor.sonos");
+    expect(offered).not.toContain(REST);
+  });
+
+  it("does not move a rest device with a group or put a solar on it", async () => {
+    const mock = savedRest();
+    const snap = mock.responses["energy_flow_mapper/get"] as Snapshot;
+    snap.prefs.energy_sources.push({ type: "solar", stat_energy_from: "sensor.solar" });
+    snap.stats["sensor.solar"] = info("sensor.solar", "Roof solar");
+    snap.groups = {
+      electricity: [
+        { id: "g1", name: "Media", parent: "sensor.server", group: null, members: ["sensor.sonos", REST] },
+        { id: "g2", name: "Audio", parent: "sensor.server", group: null, members: ["sensor.sonos"] },
+      ],
+    };
+    // Only one group may hold the Sonos; g2 stands for a group without a rest.
+    snap.groups.electricity![0].members = [REST];
+    const el = await mount(mock);
+    // A group with a rest device stays at the rest's parent.
+    el._dragged = { kind: "group", stat: "group:g1" };
+    expect(el._canDrop("sensor.tv")).toBe(false);
+    expect(el._canDrop("__home__")).toBe(false);
+    el._dragged = { kind: "group", stat: "group:g2" };
+    expect(el._canDrop("sensor.tv")).toBe(true);
+    // A rest device joins no group.
+    el._toggleMulti(REST);
+    expect(el._multi.size).toBe(0);
+    // No solar feeds into a rest device: not by drag, the picker or the setup.
+    el._dragged = { kind: "solar", stat: "sensor.solar" };
+    expect(el._canDrop(REST)).toBe(false);
+    expect(el._canDrop("sensor.tv")).toBe(true);
+    el._dragged = null;
+    expect(el._solarDrop("sensor.solar", REST)).toBeNull();
+    el._dialog = { kind: "solar_pick", solar: "sensor.solar" };
+    await settle(el);
+    const choices = [...dialogEl(el).querySelectorAll("button.solar-choice")].map((b) => b.textContent!.trim());
+    expect(choices).toContain("TV");
+    expect(choices).not.toContain("Server untracked");
+    const offers = (stat: string) =>
+      (el as unknown as { _offersSolarSetup(stat: string): boolean })._offersSolarSetup(stat);
+    expect(offers(REST)).toBe(false);
+    expect(offers("sensor.tv")).toBe(true);
   });
 
   it("no rest entries on water", async () => {
