@@ -381,39 +381,21 @@ export function downloadBlob(filename: string, blob: Blob): void {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-/** The orientation this browser remembers; storage may be blocked. */
-function savedOrientation(): Orientation {
+/** A choice this browser remembers, or null; storage may be blocked. */
+function stored(key: string): string | null {
   try {
-    return localStorage.getItem(ORIENTATION_KEY) === "vertical" ? "vertical" : "horizontal";
+    return localStorage.getItem(key);
   } catch {
-    return "horizontal";
+    return null;
   }
 }
 
-/** Whether this browser shows the coverage at Home (on unless switched off). */
-function savedCoverage(): boolean {
+/** Remember a choice in this browser; with blocked storage it lasts until the panel is opened again. */
+function store(key: string, value: string): void {
   try {
-    return localStorage.getItem(COVERAGE_KEY) !== "off";
+    localStorage.setItem(key, value);
   } catch {
-    return true;
-  }
-}
-
-/** Whether this browser marks helpers and external statistics (off unless switched on). */
-function savedTypeMarks(): boolean {
-  try {
-    return localStorage.getItem(TYPE_MARKS_KEY) === "on";
-  } catch {
-    return false;
-  }
-}
-
-/** Whether this browser folds the free sensors to a strip (open unless folded). */
-function savedFreeCollapsed(): boolean {
-  try {
-    return localStorage.getItem(FREE_COLLAPSED_KEY) === "on";
-  } catch {
-    return false;
+    // Blocked storage: nothing to remember it in.
   }
 }
 
@@ -603,10 +585,11 @@ export class EnergyFlowMapperPanel extends LitElement {
     this._renameValue = "";
     this._zoom = { x: 0, y: 0, k: 1 };
     this._period = "now";
-    this._orientation = savedOrientation();
-    this._coverage = savedCoverage();
-    this._typeMarks = savedTypeMarks();
-    this._freeCollapsed = savedFreeCollapsed();
+    // Coverage is on unless switched off; the other switches are off unless switched on.
+    this._orientation = stored(ORIENTATION_KEY) === "vertical" ? "vertical" : "horizontal";
+    this._coverage = stored(COVERAGE_KEY) !== "off";
+    this._typeMarks = stored(TYPE_MARKS_KEY) === "on";
+    this._freeCollapsed = stored(FREE_COLLAPSED_KEY) === "on";
     this._ignored = [];
     this._dismissed = [];
     this._places = {};
@@ -3407,31 +3390,19 @@ export class EnergyFlowMapperPanel extends LitElement {
   /** Show or hide the coverage at Home and remember the choice. */
   setCoverage(on: boolean): void {
     this._coverage = on;
-    try {
-      localStorage.setItem(COVERAGE_KEY, on ? "on" : "off");
-    } catch {
-      // Blocked storage: the choice just lasts until the panel is opened again.
-    }
+    store(COVERAGE_KEY, on ? "on" : "off");
   }
 
   /** Fold the free sensors to a strip (more room for the diagram) or open them; remembered. */
   setFreeCollapsed(on: boolean): void {
     this._freeCollapsed = on;
-    try {
-      localStorage.setItem(FREE_COLLAPSED_KEY, on ? "on" : "off");
-    } catch {
-      // Blocked storage: the choice just lasts until the panel is opened again.
-    }
+    store(FREE_COLLAPSED_KEY, on ? "on" : "off");
   }
 
   /** Show or hide the marks of helpers and external statistics and remember the choice. */
   setTypeMarks(on: boolean): void {
     this._typeMarks = on;
-    try {
-      localStorage.setItem(TYPE_MARKS_KEY, on ? "on" : "off");
-    } catch {
-      // Blocked storage: the choice just lasts until the panel is opened again.
-    }
+    store(TYPE_MARKS_KEY, on ? "on" : "off");
   }
 
   /**
@@ -3456,13 +3427,27 @@ export class EnergyFlowMapperPanel extends LitElement {
   /** Run the diagram the other way, fit it again and remember the choice. */
   setOrientation(orientation: Orientation): void {
     this._orientation = orientation;
-    try {
-      localStorage.setItem(ORIENTATION_KEY, orientation);
-    } catch {
-      // Blocked storage: the choice just lasts until the panel is opened again.
-    }
+    store(ORIENTATION_KEY, orientation);
     this._autoFit = true;
     this.fit();
+  }
+
+  /** A switch of the toolbar: highlighted and pressed while on; a click turns it over. */
+  private _switchButton(
+    cls: string,
+    on: boolean,
+    label: StringKey,
+    set: (on: boolean) => void,
+    title?: StringKey,
+  ): TemplateResult {
+    return html`<button
+      class="${cls} ${on ? "active" : ""}"
+      aria-pressed=${String(on)}
+      title=${title ? this._t(title) : nothing}
+      @click=${() => set(!on)}
+    >
+      ${this._t(label)}
+    </button>`;
   }
 
   private _viewport(): HTMLElement | null {
@@ -3737,33 +3722,14 @@ export class EnergyFlowMapperPanel extends LitElement {
                 </button>`
               : nothing}
             ${this._hasDevices()
-              ? html`<button
-                  class="select-mode ${this._selectMode ? "active" : ""}"
-                  aria-pressed=${String(this._selectMode)}
-                  title=${this._t("select_mode_hint")}
-                  @click=${() => this.setSelectMode(!this._selectMode)}
-                >
-                  ${this._t("select_mode")}
-                </button>
+              ? html`${this._switchButton("select-mode", this._selectMode, "select_mode", (on) => this.setSelectMode(on), "select_mode_hint")}
                 <button class="suggest-groups" @click=${() => this._suggestGroups()}>${this._t("suggest_groups")}</button>`
               : nothing}
             ${this._tab === "electricity" && (this._coverageRatio() !== null || this._energyLoading())
-              ? html`<button
-                  class="coverage-toggle ${this._coverage ? "active" : ""}"
-                  aria-pressed=${String(this._coverage)}
-                  @click=${() => this.setCoverage(!this._coverage)}
-                >
-                  ${this._t("coverage_toggle")}
-                </button>`
+              ? this._switchButton("coverage-toggle", this._coverage, "coverage_toggle", (on) => this.setCoverage(on))
               : nothing}
             ${this._hasDevices()
-              ? html`<button
-                  class="types-toggle ${this._typeMarks ? "active" : ""}"
-                  aria-pressed=${String(this._typeMarks)}
-                  @click=${() => this.setTypeMarks(!this._typeMarks)}
-                >
-                  ${this._t("types_toggle")}
-                </button>`
+              ? this._switchButton("types-toggle", this._typeMarks, "types_toggle", (on) => this.setTypeMarks(on))
               : nothing}
             <div class="orientation" role="group" aria-label=${this._t("orientation_label")}>
               ${(["horizontal", "vertical"] as const).map(
