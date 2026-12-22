@@ -63,7 +63,6 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .candidates import METER_CLASSES, rate_sensor
-from .daily_reset import async_hourly_statistics
 from .device_rules import Method, is_returned, paired_power
 from .hierarchy import (
     DEVICE_KEYS,
@@ -94,6 +93,7 @@ from .stats_probe import (
     ReadingCache,
     StatType,
     async_read,
+    async_statistics,
     sign_evidence,
 )
 from .sum_meter import SolarHolds
@@ -428,8 +428,8 @@ async def async_returned(
         return Returned()
     types = ({"change"} if enabled else set()) | ({"min"} if powers else set())
     rows = (
-        await async_hourly_statistics(
-            hass, enabled | set(powers.values()), COUNTED_DAYS, types
+        await async_statistics(
+            hass, enabled | set(powers.values()), COUNTED_DAYS, HOURLY, types
         )
         or {}
     )

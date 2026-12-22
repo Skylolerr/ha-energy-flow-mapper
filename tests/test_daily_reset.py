@@ -15,16 +15,18 @@ from homeassistant.util import dt as dt_util
 from custom_components.energy_flow_mapper import candidates as candidates_module
 from custom_components.energy_flow_mapper import stats_probe
 from custom_components.energy_flow_mapper.const import DOMAIN
-from custom_components.energy_flow_mapper.daily_reset import (
-    async_daily_check,
-    async_daily_resetting,
-    resets_daily,
-)
+from custom_components.energy_flow_mapper.daily_reset import async_daily_resetting
 
 from .common import MockConfigEntry, WebSocketGenerator
 
 ZURICH = "Europe/Zurich"
 START = datetime.fromisoformat("2026-11-19T00:00:00+01:00")
+
+
+def resets_daily(states: list[tuple[datetime, float]]) -> bool:
+    """Return whether the shape alone (without power) is periodic."""
+    return stats_probe.periodic_from_series(states)[0]
+
 
 type Rows = dict[str, list[dict[str, Any]]]
 
@@ -282,9 +284,9 @@ async def test_daily_check_explains_falls_with_the_power(
         )
     data["sensor.net"] = rows(states)
     data["sensor.net_power"] = power
-    assert await async_daily_check(hass, ["sensor.net"]) == {"sensor.net"}
+    assert await async_daily_resetting(hass, ["sensor.net"]) == {"sensor.net"}
     assert (
-        await async_daily_check(
+        await async_daily_resetting(
             hass, ["sensor.net"], power_of={"sensor.net": "sensor.net_power"}
         )
         == set()
@@ -456,21 +458,20 @@ async def test_daily_resetting_survives_a_failing_recorder(
     assert await async_daily_resetting(hass, stats) == {"sensor.daily_meter"}
 
 
-async def test_daily_check_says_when_it_could_not_run(
+async def test_daily_resetting_keeps_utility_meters_when_the_recorder_fails(
     hass: HomeAssistant,
     statistics: tuple[list[tuple[Any, ...]], Rows],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The setup's check is None (unknown) when the recorder fails.
+    """When the recorder fails, only the utility meters are known as daily.
 
-    Without a recorder there are no statistics to wait for: only the utility
-    meters are daily, as known.
+    Without a recorder there are no statistics to wait for either.
     """
     _, data = statistics
     _utility_meter(hass, "sensor.daily_meter", "daily")
     data["sensor.kitchen"] = rows(hourly(daily_total(0)))
     stats = ["sensor.daily_meter", "sensor.kitchen"]
-    assert await async_daily_check(hass, stats) == {
+    assert await async_daily_resetting(hass, stats) == {
         "sensor.daily_meter",
         "sensor.kitchen",
     }
@@ -479,10 +480,10 @@ async def test_daily_check_says_when_it_could_not_run(
         raise RuntimeError("database is locked")
 
     monkeypatch.setattr(stats_probe, "statistics_during_period", fail)
-    assert await async_daily_check(hass, stats) is None
+    assert await async_daily_resetting(hass, stats) == {"sensor.daily_meter"}
     # Only utility meters: nothing to read, so nothing can fail.
-    assert await async_daily_check(hass, ["sensor.daily_meter"]) == {
+    assert await async_daily_resetting(hass, ["sensor.daily_meter"]) == {
         "sensor.daily_meter"
     }
     hass.config.components.remove("recorder")
-    assert await async_daily_check(hass, stats) == {"sensor.daily_meter"}
+    assert await async_daily_resetting(hass, stats) == {"sensor.daily_meter"}
