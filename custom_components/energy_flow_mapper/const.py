@@ -38,6 +38,9 @@ HELPERS_STORAGE_KEY: Final = f"{DOMAIN}.helpers"
 # What each created helper was made for, by entry ID. In a file of its own:
 # 0.10.x never knows it, so its saves of the helpers file cannot drop it.
 HELPER_RECORDS_STORAGE_VERSION: Final = 1
+# 2: `removed_rests`, what is needed to bring a removed rest device back. Only
+# the minor version grows, so an older release ignores the key.
+HELPER_RECORDS_STORAGE_MINOR_VERSION: Final = 2
 HELPER_RECORDS_STORAGE_KEY: Final = f"{DOMAIN}.helper_records"
 SUGGESTIONS_STORAGE_VERSION: Final = 1
 # 2: dismissed hints next to the ignored suggestions. 3: a dismissal of a

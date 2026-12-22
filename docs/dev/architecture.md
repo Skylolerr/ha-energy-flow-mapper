@@ -40,8 +40,11 @@ All in `.storage/`, each with its own version:
 - `energy_flow_mapper.helpers` (`HELPERS_STORAGE_VERSION` 1 /
   `HELPERS_STORAGE_MINOR_VERSION` 3): `entries`, the config entry IDs of the helpers the
   panel created.
-- `energy_flow_mapper.helper_records` (`HELPER_RECORDS_STORAGE_VERSION` 1): `records`,
-  entry ID → what the solar setup made the helper for:
+- `energy_flow_mapper.helper_records` (`HELPER_RECORDS_STORAGE_VERSION` 1 /
+  `HELPER_RECORDS_STORAGE_MINOR_VERSION` 2): `removed_rests` (from 1.2: what brings a
+  rest device back that was removed from the energy settings, one item per `stat`;
+  older releases ignore it) and `records`, entry ID → what the solar setup made the
+  helper for:
   - `{kind: "solar_power", power}`: the held template of the solar power sensor `power`;
   - `{kind: "solar_energy", power, template}`: the solar term, the integral of the held
     template whose entry ID is `template`;

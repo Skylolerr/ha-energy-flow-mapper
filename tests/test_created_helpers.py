@@ -72,8 +72,10 @@ async def test_records_kept_in_their_own_file(
     assert hass_storage[HELPERS_STORAGE_KEY]["minor_version"] == 3
     assert hass_storage[HELPERS_STORAGE_KEY]["data"] == {"entries": ["a", "b"]}
     assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["version"] == 1
+    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["minor_version"] == 2
     assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {
-        "records": {"a": {"kind": "solar_power", "power": "sensor.p"}}
+        "records": {"a": {"kind": "solar_power", "power": "sensor.p"}},
+        "removed_rests": [],
     }
     reloaded = CreatedHelpers(hass)
     await reloaded.async_load()
@@ -81,7 +83,10 @@ async def test_records_kept_in_their_own_file(
     await reloaded.async_discard("a")
     assert reloaded.records() == {}
     assert reloaded.entries() == ["b"]
-    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {"records": {}}
+    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {
+        "records": {},
+        "removed_rests": [],
+    }
     assert hass_storage[HELPERS_STORAGE_KEY]["data"] == {"entries": ["b"]}
 
 
@@ -113,7 +118,10 @@ async def test_migrates_version_1_2_records_to_their_own_file(
     assert store.records() == records
     assert hass_storage[HELPERS_STORAGE_KEY]["minor_version"] == 3
     assert hass_storage[HELPERS_STORAGE_KEY]["data"] == {"entries": ["a", "b"]}
-    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {"records": records}
+    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {
+        "records": records,
+        "removed_rests": [],
+    }
 
     reloaded = CreatedHelpers(hass)
     await reloaded.async_load()
@@ -140,7 +148,10 @@ async def test_records_file_wins_and_others_are_merged(
     await store.async_load()
     expected = {"a": {"kind": "new"}, "b": {"kind": "only_here"}, "c": {"kind": "kept"}}
     assert store.records() == expected
-    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {"records": expected}
+    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {
+        "records": expected,
+        "removed_rests": [],
+    }
     assert hass_storage[HELPERS_STORAGE_KEY]["data"] == {"entries": ["a", "b", "c"]}
 
 
@@ -164,7 +175,10 @@ async def test_move_writes_the_records_file_first(
     monkeypatch.setattr(Store, "async_save", crash)
     with pytest.raises(OSError, match="power cut"):
         await CreatedHelpers(hass).async_load()
-    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {"records": records}
+    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {
+        "records": records,
+        "removed_rests": [],
+    }
     assert hass_storage[HELPERS_STORAGE_KEY]["data"]["records"] == records
 
     monkeypatch.undo()
@@ -289,7 +303,10 @@ async def test_add_writes_the_records_file_first(
     _failing(monkeypatch, "async_save", HELPERS_STORAGE_KEY)
     with pytest.raises(OSError, match="power cut"):
         await store.async_add("g", REC)
-    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {"records": {"g": REC}}
+    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {
+        "records": {"g": REC},
+        "removed_rests": [],
+    }
     assert HELPERS_STORAGE_KEY not in hass_storage
 
 
@@ -308,7 +325,10 @@ async def test_discard_after_a_failed_records_save(
     await store.async_discard("g")
     assert store.records() == {}
     assert store.entries() == []
-    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {"records": {}}
+    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {
+        "records": {},
+        "removed_rests": [],
+    }
     assert hass_storage[HELPERS_STORAGE_KEY]["data"] == {"entries": []}
 
 
@@ -359,3 +379,168 @@ async def test_both_files_are_written_atomically(
     monkeypatch.setattr(Store, "__init__", init)
     CreatedHelpers(hass)
     assert atomic == {HELPERS_STORAGE_KEY: True, HELPER_RECORDS_STORAGE_KEY: True}
+
+
+def _rest(stat: str, **changes: Any) -> dict[str, Any]:
+    """Return a record of a rest helper."""
+    return {
+        "kind": "rest_energy",
+        "stat": stat,
+        "entity_id": f"sensor.{stat}_rest",
+        "offset": 0.0,
+        "inputs": [["sensor.main", 1]],
+        "pending": False,
+    } | changes
+
+
+def _removed(stat: str, **changes: Any) -> dict[str, Any]:
+    """Return a removed rest device."""
+    return {
+        "stat": stat,
+        "name": "Rest",
+        "power_name": "Rest power",
+        "energy_entity": f"sensor.{stat}_rest",
+        "power_entity": f"sensor.{stat}_rest_power",
+        "parent": "sensor.main",
+    } | changes
+
+
+async def test_rest_records_roundtrip(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    """Rest records are listed in creation order, found by device and updated."""
+    store = CreatedHelpers(hass)
+    await store.async_load()
+    await store.async_add("e1", _rest("sensor.d1"))
+    await store.async_add("other", {"kind": "gross_energy", "stat": "sensor.d1"})
+    await store.async_add("p1", _rest("sensor.d1", kind="rest_power"))
+    await store.async_add("e2", _rest("sensor.d2"))
+    await store.async_add("plain")
+    assert store.rests() == ["sensor.d1", "sensor.d2"]
+    assert store.rest_helpers("sensor.d1") == {
+        "rest_energy": "e1",
+        "rest_power": "p1",
+    }
+    assert store.rest_helpers("sensor.d2") == {"rest_energy": "e2"}
+    assert store.rest_helpers("sensor.none") == {}
+
+    await store.async_update_record("e1", {"offset": 1.5, "pending": True})
+    updated = store.record("e1")
+    assert updated is not None
+    assert updated["offset"] == 1.5
+    assert updated["pending"] is True
+    assert updated["inputs"] == [["sensor.main", 1]]
+    saved = hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"]["records"]["e1"]
+    assert saved["offset"] == 1.5
+
+    with pytest.raises(KeyError):
+        await store.async_update_record("plain", {"offset": 1})
+    with pytest.raises(KeyError):
+        await store.async_update_record("unknown", {"offset": 1})
+
+    reloaded = CreatedHelpers(hass)
+    await reloaded.async_load()
+    assert reloaded.rests() == ["sensor.d1", "sensor.d2"]
+    assert reloaded.rest_helpers("sensor.d1") == {
+        "rest_energy": "e1",
+        "rest_power": "p1",
+    }
+    await reloaded.async_discard("e1")
+    assert reloaded.rests() == ["sensor.d2"]
+
+
+async def test_removed_rests_roundtrip_and_prune(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    """Removed rest devices are saved, replaced per device, popped and pruned."""
+    store = CreatedHelpers(hass)
+    await store.async_load()
+    assert store.removed_rests() == []
+    await store.async_add_removed(_removed("sensor.d1"))  # type: ignore[arg-type]
+    await store.async_add_removed(_removed("sensor.d2"))  # type: ignore[arg-type]
+    await store.async_add_removed(_removed("sensor.d1", name="New"))  # type: ignore[arg-type]
+    assert [item["stat"] for item in store.removed_rests()] == [
+        "sensor.d2",
+        "sensor.d1",
+    ]
+    assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"]["removed_rests"] == (
+        store.removed_rests()
+    )
+    # Callers get copies.
+    store.removed_rests()[0]["name"] = "changed"
+    assert store.removed_rests()[0]["name"] == "Rest"
+
+    reloaded = CreatedHelpers(hass)
+    await reloaded.async_load()
+    assert reloaded.removed_rests() == store.removed_rests()
+
+    assert await reloaded.async_pop_removed("sensor.none") is None
+    popped = await reloaded.async_pop_removed("sensor.d1")
+    assert popped == _removed("sensor.d1", name="New")
+    assert [item["stat"] for item in reloaded.removed_rests()] == ["sensor.d2"]
+    assert await reloaded.async_pop_removed("sensor.d1") is None
+
+    await reloaded.async_add_removed(_removed("sensor.d3"))  # type: ignore[arg-type]
+    await reloaded.async_prune_removed({"sensor.d2", "sensor.zzz"})
+    assert [item["stat"] for item in reloaded.removed_rests()] == ["sensor.d2"]
+    saved = hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"]["removed_rests"]
+    assert [item["stat"] for item in saved] == ["sensor.d2"]
+
+    # Nothing to drop: no save.
+    del hass_storage[HELPER_RECORDS_STORAGE_KEY]
+    await reloaded.async_prune_removed({"sensor.d2"})
+    assert HELPER_RECORDS_STORAGE_KEY not in hass_storage
+
+    await reloaded.async_remove()
+    assert reloaded.removed_rests() == []
+    assert HELPER_RECORDS_STORAGE_KEY not in hass_storage
+
+
+async def test_records_migrate_to_minor_2(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    """A records file of version 1.1 loads with no removed rests, saved as 1.2."""
+    hass_storage[HELPERS_STORAGE_KEY] = _file(
+        HELPERS_STORAGE_KEY, {"entries": ["a"]}, minor=3
+    )
+    hass_storage[HELPER_RECORDS_STORAGE_KEY] = _file(
+        HELPER_RECORDS_STORAGE_KEY, {"records": {"a": {"kind": "x"}}}
+    )
+    store = CreatedHelpers(hass)
+    await store.async_load()
+    assert store.records() == {"a": {"kind": "x"}}
+    assert store.removed_rests() == []
+    await store.async_add_removed(_removed("sensor.d1"))  # type: ignore[arg-type]
+    saved = hass_storage[HELPER_RECORDS_STORAGE_KEY]
+    assert saved["version"] == 1
+    assert saved["minor_version"] == 2
+    assert saved["data"]["records"] == {"a": {"kind": "x"}}
+    assert len(saved["data"]["removed_rests"]) == 1
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        "x",
+        {"stat": "s"},
+        [3, {"no": "stat"}, {"stat": 4}],
+        [{k: v for k, v in _removed("s").items() if k != "parent"}],
+        [{k: v for k, v in _removed("s").items() if k != "power_entity"}],
+        [_removed("s", power_entity=5)],
+        [_removed("s", name=None)],
+    ],
+)
+async def test_damaged_removed_rests_are_left_out(
+    hass: HomeAssistant, hass_storage: dict[str, Any], raw: Any
+) -> None:
+    """A removed_rests value of the wrong shape reads as empty."""
+    hass_storage[HELPERS_STORAGE_KEY] = _file(
+        HELPERS_STORAGE_KEY, {"entries": []}, minor=3
+    )
+    hass_storage[HELPER_RECORDS_STORAGE_KEY] = _file(
+        HELPER_RECORDS_STORAGE_KEY, {"records": {}, "removed_rests": raw}, minor=2
+    )
+    store = CreatedHelpers(hass)
+    await store.async_load()
+    assert store.removed_rests() == []

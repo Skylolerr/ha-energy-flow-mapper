@@ -2305,7 +2305,10 @@ async def test_solar_setup_rolls_back_on_failure(
     assert loaded_entry.runtime_data.helpers.entries() == []
     assert loaded_entry.runtime_data.helpers.records() == {}
     if failing > 1:  # something was made and recorded before
-        assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {"records": {}}
+        assert hass_storage[HELPER_RECORDS_STORAGE_KEY]["data"] == {
+            "records": {},
+            "removed_rests": [],
+        }
         assert hass_storage[HELPERS_STORAGE_KEY]["data"] == {"entries": []}
 
 
