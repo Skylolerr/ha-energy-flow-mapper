@@ -183,6 +183,9 @@
     },
     "rest_no_power": {
       "message": "The device or one of the devices below it has no power sensor, so there is no power to calculate."
+    },
+    "rest_name_empty": {
+      "message": "The name must not be empty."
     }
   },
   "issues": {

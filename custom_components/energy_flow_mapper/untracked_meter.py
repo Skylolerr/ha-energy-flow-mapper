@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, valid_entity_id
 from homeassistant.exceptions import ServiceValidationError
 
 from .candidates import async_external_statistics
@@ -89,11 +89,19 @@ async def async_rest_inputs(
     first = rest_inputs(prefs, parent, rests)
     if first.energy is None:
         return first
+    # The terms end up in a template: anything that is no entity ID is not
+    # countable (like an external statistic), a power sensor of that kind is
+    # no power sensor.
+    if not all(valid_entity_id(stat) for stat, _ in first.energy):
+        return RestInputs(None, None, "external", "external")
     external = await async_external_statistics(hass, [stat for stat, _ in first.energy])
     daily = await async_daily_resetting(
         hass, [stat for stat, sign in first.energy if sign < 0]
     )
-    return rest_inputs(prefs, parent, rests, external=set(external), daily=daily)
+    final = rest_inputs(prefs, parent, rests, external=set(external), daily=daily)
+    if final.power is not None and not all(valid_entity_id(r) for r, _ in final.power):
+        return RestInputs(final.energy, None, None, "no_power")
+    return final
 
 
 async def async_create_rest(  # noqa: PLR0913, PLR0917
@@ -113,6 +121,8 @@ async def async_create_rest(  # noqa: PLR0913, PLR0917
     cancelled request too, the helpers made so far are removed again
     (shielded from a further cancel) and the error is raised.
     """
+    if not name.strip() or not power_name.strip():
+        raise _refused("rest_name_empty")
     if parent in counting_rests(prefs, helpers.rests()):
         raise _refused("rest_exists")
     inputs = await async_rest_inputs(hass, helpers, prefs, parent)
@@ -175,6 +185,8 @@ async def async_add_rest_power(
     For a rest whose parent or children have power sensors only now. The
     panel then sets `stat_rate` of the device in its draft.
     """
+    if not name.strip():
+        raise _refused("rest_name_empty")
     made = helpers.rest_helpers(stat)
     if "rest_energy" not in made:
         raise _refused("rest_unknown")

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.template import Template
 
 from custom_components.energy_flow_mapper import (
@@ -604,3 +604,70 @@ async def test_ws_add_rest_power(
 
     response = await send(hass_ws_client, hass, **msg)
     assert response["error"]["translation_key"] == "rest_power_exists"
+
+
+EVIL = "sensor.x') }}{{ 1"
+
+
+def test_read_refuses_what_is_no_entity_id() -> None:
+    """An input that is no entity ID never reaches a template."""
+    with pytest.raises(ValueError, match="not an entity ID"):
+        solar_setup._read(solar_setup._Term("i0", EVIL, 1), "kwh")
+
+
+async def test_create_rest_refuses_an_energy_term_that_is_no_entity_id(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """Such an energy term counts like an external statistic: refused."""
+    prefs = await energy_access.async_get_prefs(hass)
+    prefs["device_consumption"][1]["stat_consumption"] = EVIL
+    with pytest.raises(ServiceValidationError) as err:
+        await untracked_meter.async_create_rest(
+            hass,
+            loaded_entry.runtime_data.helpers,
+            prefs,
+            "sensor.main_energy",
+            "a",
+            "b",
+        )
+    assert err.value.translation_key == "rest_external"
+    assert loaded_entry.runtime_data.helpers.entries() == []
+
+
+async def test_create_rest_without_power_for_a_power_term_that_is_no_entity_id(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """Such a power term gives no power helper; the energy helper is made."""
+    prefs = await energy_access.async_get_prefs(hass)
+    prefs["device_consumption"][1]["stat_rate"] = EVIL
+    result = await untracked_meter.async_create_rest(
+        hass, loaded_entry.runtime_data.helpers, prefs, "sensor.main_energy", "a", "b"
+    )
+    assert result["stat_rate"] is None
+    stat = result["entity_id"]
+    helpers = loaded_entry.runtime_data.helpers
+    prefs["device_consumption"].append(
+        {"stat_consumption": stat, "included_in_stat": "sensor.main_energy"}
+    )
+    with pytest.raises(ServiceValidationError) as err:
+        await untracked_meter.async_add_rest_power(hass, helpers, prefs, stat, "p")
+    assert err.value.translation_key == "rest_no_power"
+
+
+@pytest.mark.parametrize("command", ["create_rest_device", "add_rest_power"])
+async def test_ws_rest_refuses_an_empty_name(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    command: str,
+) -> None:
+    """A blank name is refused before anything is made."""
+    msg: dict[str, Any] = {"type": f"{DOMAIN}/{command}", "name": "  "}
+    if command == "create_rest_device":
+        msg |= {"parent": "sensor.main_energy", "power_name": "p"}
+    else:
+        msg["stat"] = "sensor.x"
+    response = await send(hass_ws_client, hass, **msg)
+    assert response["error"]["translation_key"] == "rest_name_empty"
+    assert loaded_entry.runtime_data.helpers.entries() == []

@@ -183,6 +183,9 @@
     },
     "rest_no_power": {
       "message": "Das Gerät oder eines der darunterliegenden Geräte hat keinen Leistungssensor, daher lässt sich keine Leistung berechnen."
+    },
+    "rest_name_empty": {
+      "message": "Der Name darf nicht leer sein."
     }
   },
   "issues": {

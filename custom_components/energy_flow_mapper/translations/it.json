@@ -158,7 +158,7 @@
       "message": "Questo dispositivo non è nelle impostazioni energetiche salvate, quindi non ha un consumo non tracciato."
     },
     "rest_no_children": {
-      "message": "Niente è incluso sotto questo dispositivo, quindi non c'è un consumo non tracciato."
+      "message": "Niente è incluso sotto questo dispositivo, quindi non c’è un consumo non tracciato."
     },
     "rest_no_home": {
       "message": "Le impostazioni energetiche non hanno né un contatore di casa né una fonte rete o solare per calcolare il consumo della casa."
@@ -183,6 +183,9 @@
     },
     "rest_no_power": {
       "message": "Il dispositivo o uno di quelli sottostanti non ha un sensore di potenza, quindi la potenza non può essere calcolata."
+    },
+    "rest_name_empty": {
+      "message": "Il nome non deve essere vuoto."
     }
   },
   "issues": {

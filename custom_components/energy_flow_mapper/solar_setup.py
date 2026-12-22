@@ -235,6 +235,9 @@ def _read(term: _Term, table: str) -> tuple[str, str, str]:
     unit fails the check. The value names the input's variables, so
     `meter_inputs` sees which input a minus applies to.
     """
+    if not valid_entity_id(term.entity):
+        # The ID goes into a template: never anything but an entity ID.
+        raise ValueError(f"not an entity ID: {term.entity!r}")
     var, unit = term.name, f"{term.name}_unit"
     sets = (
         f"{{% set {var} = states('{term.entity}') %}}"
