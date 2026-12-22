@@ -665,6 +665,21 @@ async def test_ws_add_rest_power(
         ["sensor.coffee_power", -1],
     ]
 
+    # Undone in the draft and added again: the same helper, no second one.
+    power = response["result"]["stat_rate"]
+    response = await send(hass_ws_client, hass, **msg)
+    assert response["success"], response
+    assert response["result"]["stat_rate"] == power
+    assert len(hass.config_entries.async_entries("template")) == 2
+
+    # Saved as the device's power sensor, it exists.
+    prefs = await energy_access.async_get_prefs(hass)
+    for device in prefs["device_consumption"]:
+        if device["stat_consumption"] == stat:
+            device["stat_rate"] = power
+    await energy_access.async_write(
+        hass, {"device_consumption": prefs["device_consumption"]}
+    )
     response = await send(hass_ws_client, hass, **msg)
     assert response["error"]["translation_key"] == "rest_power_exists"
 
@@ -1871,6 +1886,57 @@ async def test_power_cleared_outside_is_switched_off_not_deleted(
     # A restore with the power sensor brings it back.
     assert await _sync(hass, runtime, prefs, before=cleared) == []
     assert _number(hass, REST_POWER) == 300.0
+
+
+async def test_add_power_takes_back_a_power_helper_cleared_outside(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """`stat_rate` cleared on HA's page: Add power switches the old helper on."""
+    runtime = loaded_entry.runtime_data
+    helpers = runtime.helpers
+    prefs, _ = await _saved_main_rest(hass, runtime)
+    cleared = deepcopy(prefs)
+    del _device(cleared, REST)["stat_rate"]
+    assert await _sync(hass, runtime, cleared, delete=False) == []
+    assert _number(hass, REST_POWER) is None
+    assert _power_record(runtime, REST)["inputs"] == []
+    entity_id = await untracked_meter.async_add_rest_power(
+        hass, helpers, cleared, REST, "Other name"
+    )
+    await hass.async_block_till_done()
+    assert entity_id == REST_POWER
+    assert list(helpers.rest_helpers(REST)) == ["rest_energy", "rest_power"]
+    assert _number(hass, REST_POWER) == 300.0
+    assert _power_record(runtime, REST)["inputs"] == [
+        ["sensor.main_power", 1],
+        ["sensor.kitchen_power", -1],
+    ]
+    assert _energy_record(runtime, REST).get("removed_power") is None
+    # Saved with it again, it is in line.
+    assert await _sync(hass, runtime, prefs, before=cleared) == []
+    assert _number(hass, REST_POWER) == 300.0
+    assert untracked_meter.rest_status(runtime, prefs)[REST]["power_unused"] is False
+
+
+async def test_add_power_restarts_the_grace_of_an_unsaved_power_helper(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """An old power helper no save used is taken back as made now (24 h again)."""
+    runtime = loaded_entry.runtime_data
+    helpers = runtime.helpers
+    prefs, _ = await _main_rest(hass, runtime)
+    unpowered = deepcopy(prefs)
+    del _device(unpowered, REST)["stat_rate"]
+    await _age(runtime, REST, "rest_power")
+    assert (
+        await untracked_meter.async_add_rest_power(
+            hass, helpers, unpowered, REST, "Power"
+        )
+        == REST_POWER
+    )
+    # A save of another draft keeps it now.
+    assert await _sync(hass, runtime, unpowered, before=unpowered) == []
+    assert list(helpers.rest_helpers(REST)) == ["rest_energy", "rest_power"]
 
 
 async def test_power_of_a_discarded_draft_goes_a_day_later(

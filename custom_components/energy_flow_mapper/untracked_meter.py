@@ -249,21 +249,34 @@ async def async_add_rest_power(
 
     For a rest whose parent or children have power sensors only now. The
     panel then sets `stat_rate` of the device in its draft. A power helper
-    remembered from before is forgotten: this one takes its place.
+    remembered from before is forgotten: this one takes its place. A power
+    helper that is kept but is not the device's `stat_rate` (added in a draft
+    that was undone, or cleared on Home Assistant's energy page) is taken
+    back instead of a new one: its formula is written, it is switched on, and
+    an unsaved one counts as made now. Refused while `stat_rate` is it.
     """
     if not name.strip():
         raise _refused("rest_name_empty")
+    helpers.async_refresh_rests()
     made = helpers.rest_helpers(stat)
     if "rest_energy" not in made:
         raise _refused("rest_unknown")
-    if "rest_power" in made:
-        raise _refused("rest_power_exists")
     device = next((d for d in prefs.get(KEY_DEVICES) or [] if d[STAT] == stat), None)
+    power_id = made.get("rest_power")
+    power = helpers.record(power_id) if power_id is not None else None
+    if power is not None and (
+        device is None or device.get(RATE) == power.get("entity_id")
+    ):
+        raise _refused("rest_power_exists")
     if device is None:
         raise _refused("rest_unknown")
     inputs = await async_rest_inputs(hass, helpers, prefs, rest_parent(device))
     if inputs.power is None:
         raise _refused(f"rest_{inputs.power_reason}")
+    if power_id is not None and power is not None:
+        return await _async_reuse_power(
+            hass, helpers, made["rest_energy"], power_id, power, inputs.power
+        )
     entry_id, entity_id = await async_create_template(
         hass, name, rest_power_template(inputs.power), "power"
     )
@@ -508,6 +521,27 @@ async def _async_set_power(
     await helpers.async_update_record(
         entry_id, {"inputs": _lists(terms), "availability": None}
     )
+
+
+async def _async_reuse_power(  # noqa: PLR0913, PLR0917
+    hass: HomeAssistant,
+    helpers: CreatedHelpers,
+    energy_id: str,
+    power_id: str,
+    power: Record,
+    terms: list[Term],
+) -> str:
+    """Switch a kept power helper on with the formula of `terms`; return its entity.
+
+    One no save used yet counts as made now, so a draft may hold it for
+    `UNSAVED_GRACE` again.
+    """
+    await _async_set_power(hass, helpers, power_id, power, terms)
+    if not power.get("saved"):
+        await helpers.async_update_record(power_id, {"created": _now()})
+    if (helpers.record(energy_id) or {}).get("removed_power"):
+        await helpers.async_update_record(energy_id, {"removed_power": None})
+    return str(power["entity_id"])
 
 
 def _power_in_line(
