@@ -5,8 +5,15 @@ minus the energy of the devices below it. Home Assistant's energy settings
 have no such value, so it is a template helper, built from the terms of
 `hierarchy.rest_inputs`. The templates read every input in kWh or W with the
 solar setup's builder, so they convert units at render time with Home
-Assistant's own factors and are `none` (unknown) while an input has no number
-or an unknown unit.
+Assistant's own factors.
+
+Devices are unavailable now and then (unplugged, out of reach) and come back.
+A child without a number must not stop the rest: its power counts as 0, as in
+the panel, and its energy is held at its last known count (`held`) once it is
+gone for `GAP_GRACE`. Back with a number, the live count takes over; what it
+counted meanwhile is booked exactly, and one that lost its count (started
+again below its count before) makes no step. Without the parent's own meter (or
+a source of Home) the templates are `none` (unknown): nothing can be said.
 
 `async_sync` keeps the recorded rest helpers in line with the energy settings
 (it never writes them). The energy helper is a difference of lifetime
@@ -18,25 +25,33 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.recorder.statistics import (
     get_last_short_term_statistics,
     get_last_statistics,
+    get_metadata,
 )
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import (
+    CALLBACK_TYPE,
     Event,
     EventStateChangedData,
     HomeAssistant,
+    State,
     callback,
     valid_entity_id,
 )
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+)
 from homeassistant.helpers.recorder import get_instance
 from homeassistant.util import dt as dt_util
 
@@ -54,15 +69,19 @@ from .hierarchy import (
     RestInputs,
     Term,
     counting_rests,
+    rest_child_stats,
     rest_inputs,
     rest_parent,
 )
+from .models import RestGap
 from .solar_setup import (
     ENERGY_DECIMALS,
     POWER_DECIMALS,
+    _is_number,
     _template,
     _Term,
     _value,
+    unit_factor,
 )
 from .template_meter import (
     async_create_template,
@@ -82,6 +101,21 @@ NONE_TEMPLATE = "{{ none }}"
 # How long a rest helper no saved setting has used yet may still belong to a
 # draft (of another browser too) before a save deletes it.
 UNSAVED_GRACE = timedelta(hours=24)
+# How long a child may be without a number before its last count is written
+# into the energy formula: a short dropout or a restart rewrites no helper. Also
+# how long one must stay below its last count to have started again: some
+# integrations report 0 for a moment after a reconnect.
+GAP_GRACE = timedelta(minutes=2)
+# A child is back with less than before only below this difference (kWh): the
+# recorder's counts are rounded.
+COUNT_TOLERANCE = 0.001
+# A meter that may count down started again with less than this share left.
+RESTART_SHARE = 0.1
+# How much older than the rest device's own statistics a child's may be.
+STALE = timedelta(hours=1)
+# When a sync is tried again that failed or did not find a child's last count
+# (a new meter has statistics after some minutes).
+RETRY = timedelta(minutes=10)
 
 
 def _now() -> str:
@@ -104,37 +138,142 @@ def _terms(terms: list[Term]) -> list[_Term]:
     return [_Term(f"i{n}", entity, sign) for n, (entity, sign) in enumerate(terms)]
 
 
-def rest_energy_template(terms: list[Term], offset: float) -> str:
+def rest_energy_template(
+    terms: list[Term], offset: float, held: Mapping[str, float] | None = None
+) -> str:
     """Return the template of a rest device's energy (kWh, 3 decimals).
 
     The signed sum of `terms` plus `offset` (kWh), which lifts the starting
-    value; `none` while an input has no number or an unknown unit. A value
-    that rounds to 0 reads 0.0, never -0.0.
+    value. An input in `held` (statistic -> kWh) counts as that value without
+    a number and never as less with one; `none` while another input has no
+    number, or any an unknown unit. A value that rounds to 0 reads 0.0, never
+    -0.0.
     """
-    return _template(_terms(terms), energy=True, offset=offset, plain_zero=True)
+    inputs = [
+        replace(term, held=(held or {}).get(term.entity)) for term in _terms(terms)
+    ]
+    return _template(inputs, energy=True, offset=offset, plain_zero=True)
 
 
 def rest_power_template(terms: list[Term]) -> str:
-    """Return the template of a rest device's power (W, 1 decimal)."""
-    return _template(_terms(terms), energy=False, plain_zero=True)
+    """Return the template of a rest device's power (W, 1 decimal).
+
+    The first term is the parent's power (or Home's): `none` without it. A
+    child without a number counts as 0, as in the panel.
+    """
+    parent, *children = _terms(terms)
+    inputs = [parent, *(replace(child, zero=True) for child in children)]
+    return _template(inputs, energy=False, plain_zero=True)
 
 
-def rest_value(hass: HomeAssistant, terms: list[Term], *, energy: bool) -> float | None:
+def _has_number(hass: HomeAssistant, entity_id: str) -> bool:
+    """Return True if the entity has a numeric state now."""
+    state = hass.states.get(entity_id)
+    return state is not None and _is_number(state.state)
+
+
+def rest_value(
+    hass: HomeAssistant,
+    terms: list[Term],
+    *,
+    energy: bool,
+    held: Mapping[str, float] | None = None,
+) -> float | None:
     """Return the value of the terms now (kWh or W), as the template reads it.
 
-    None when an input has no number or a unit the template does not know.
+    None when an input that is not `held` has no number, or one has a unit the
+    template does not know.
     """
     total = 0.0
     for entity, sign in terms:
         value = _value(hass, entity, "energy" if energy else "power")
+        if held is not None and entity in held:
+            if not _has_number(hass, entity):
+                value = held[entity]
+            elif value is not None:
+                value = max(value, held[entity])
         if value is None:
             return None
         total += sign * value
     return round(total, ENERGY_DECIMALS if energy else POWER_DECIMALS)
 
 
-def _refused(key: str) -> ServiceValidationError:
-    return ServiceValidationError(translation_domain=DOMAIN, translation_key=key)
+def _refused(key: str, **placeholders: str) -> ServiceValidationError:
+    return ServiceValidationError(
+        translation_domain=DOMAIN,
+        translation_key=key,
+        translation_placeholders=placeholders or None,
+    )
+
+
+def _entity_name(hass: HomeAssistant, entity_id: str) -> str:
+    """Return the name a message calls an entity by."""
+    state = hass.states.get(entity_id)
+    name = state.attributes.get("friendly_name") if state is not None else None
+    if not name and (entry := er.async_get(hass).async_get(entity_id)) is not None:
+        name = entry.name or entry.original_name
+    return str(name or entity_id)
+
+
+def _read_last_row(
+    hass: HomeAssistant, entity_id: str
+) -> tuple[float, datetime] | None:
+    """Return the last state in the statistics and until when it was read.
+
+    Not converted: the unit it would be converted to is the entity's, which an
+    unavailable entity may not tell. Runs in the executor.
+    """
+    for read, period in (
+        (get_last_short_term_statistics, timedelta(minutes=5)),
+        (get_last_statistics, timedelta(hours=1)),
+    ):
+        rows = read(hass, 1, entity_id, False, {"state"}).get(entity_id)  # noqa: FBT003
+        if rows and isinstance(state := rows[0].get("state"), int | float):
+            return float(state), dt_util.utc_from_timestamp(rows[0]["start"]) + period
+    return None
+
+
+def _read_last_energy(
+    hass: HomeAssistant, entity_id: str, after: datetime | None
+) -> float | None:
+    """Return the last count (kWh) of a meter in the statistics (in the executor)."""
+    metadata = get_metadata(hass, statistic_ids={entity_id}).get(entity_id)
+    if metadata is None:
+        return None
+    factor = unit_factor(metadata[1]["unit_of_measurement"], "energy")
+    row = _read_last_row(hass, entity_id)
+    if factor is None or row is None or (after is not None and row[1] <= after):
+        return None
+    return round(row[0] * factor, ENERGY_DECIMALS + 1)
+
+
+async def _async_last_energy(
+    hass: HomeAssistant, entity_id: str, after: datetime | None = None
+) -> float | None:
+    """Return the last recorded count (kWh) of a meter, or None.
+
+    It may be some minutes behind; one that was not read `after` that time is
+    too old.
+    """
+    if "recorder" not in hass.config.components:
+        return None
+    return await get_instance(hass).async_add_executor_job(
+        _read_last_energy, hass, entity_id, after
+    )
+
+
+async def _async_recorded_until(hass: HomeAssistant, entity_id: str) -> datetime | None:
+    """Return until when the statistics have a state of `entity_id`, or None."""
+    if "recorder" not in hass.config.components:
+        return None
+    row = await get_instance(hass).async_add_executor_job(
+        _read_last_row, hass, entity_id
+    )
+    return row[1] if row is not None else None
+
+
+def _without_number(hass: HomeAssistant, entities: Iterable[str]) -> set[str]:
+    return {entity for entity in entities if not _has_number(hass, entity)}
 
 
 async def async_rest_inputs(
@@ -179,7 +318,9 @@ async def async_create_rest(  # noqa: PLR0913, PLR0917
 
     Return `{"entity_id", "stat_rate"}`; `stat_rate` is None when a power
     sensor of the parent or a child is missing. The energy starts at 0: the
-    offset is the negative of what the terms read now. Everything that can be
+    offset is the negative of what the terms read now. A child without a
+    number is held at its last count; without one, or without the parent's
+    number, it is refused, naming the meters. Everything that can be
     refused is checked before a helper is made. If anything fails, a
     cancelled request too, the helpers made so far are removed again
     (shielded from a further cancel) and the error is raised.
@@ -191,14 +332,25 @@ async def async_create_rest(  # noqa: PLR0913, PLR0917
     inputs = await async_rest_inputs(hass, helpers, prefs, parent)
     if inputs.energy is None:
         raise _refused(f"rest_{inputs.energy_reason}")
-    value = rest_value(hass, inputs.energy, energy=True)
+    children = rest_child_stats(prefs, parent, helpers.rests())
+    held = {
+        entity: count
+        for entity in sorted(_without_number(hass, children))
+        if (count := await _async_last_energy(hass, entity)) is not None
+    }
+    value = rest_value(hass, inputs.energy, energy=True, held=held)
     if value is None:
-        raise _refused("rest_inputs_unavailable")
+        without = [
+            _entity_name(hass, entity)
+            for entity, _ in inputs.energy
+            if entity not in held and _value(hass, entity, "energy") is None
+        ]
+        raise _refused("rest_inputs_unavailable", meters=", ".join(without))
     offset = -value
     made: list[str] = []
     try:
         entry_id, entity_id = await async_create_template(
-            hass, name, rest_energy_template(inputs.energy, offset), "energy"
+            hass, name, rest_energy_template(inputs.energy, offset, held), "energy"
         )
         made.append(entry_id)
         # The device is the parent's rest by its energy entity; the record
@@ -211,6 +363,8 @@ async def async_create_rest(  # noqa: PLR0913, PLR0917
                 "entity_id": entity_id,
                 "offset": offset,
                 "inputs": [list(term) for term in inputs.energy],
+                "held": held or None,
+                "held_new": sorted(held) or None,
                 "pending": False,
                 "created": _now(),
             },
@@ -228,6 +382,7 @@ async def async_create_rest(  # noqa: PLR0913, PLR0917
                     "stat": entity_id,
                     "entity_id": stat_rate,
                     "inputs": [list(term) for term in inputs.power],
+                    "gaps": True,
                     "pending": False,
                     "created": _now(),
                 },
@@ -288,6 +443,7 @@ async def async_add_rest_power(
                 "stat": stat,
                 "entity_id": entity_id,
                 "inputs": [list(term) for term in inputs.power],
+                "gaps": True,
                 "pending": False,
                 "created": _now(),
             },
@@ -309,7 +465,13 @@ async def async_add_rest_power(
 # A parked or pending helper is switched off (`none`, unavailable); whether it
 # is, the helper's own options tell, not the record, so a failed write is done
 # again. `last` is the state it had when it was switched off (None: the
-# recorder's); the next formula goes on from it. `availability` keeps the
+# recorder's); the next formula goes on from it. `held` ({stat: kWh}) are the
+# children written into the energy formula with their last count, as they had
+# no number (or less than that), `held_new` those of them the formula never
+# counted live; `resets` ({stat: time}) is when a child was found to have
+# started again, so older statistics say nothing about it;
+# `gaps` marks a power formula in which such a child counts as 0
+# (0.14.0 wrote them without). `availability` keeps the
 # user's own availability template while the helper is switched off.
 # `saved` marks a helper a saved setting has used (the energy helper as a
 # device, the power helper as its `stat_rate`), `created` when it was made.
@@ -382,11 +544,34 @@ def _async_cancel_wait(runtime: EnergyFlowMapperData, stat: str) -> None:
 
 
 @callback
+def _async_cancel_retry(runtime: EnergyFlowMapperData, stat: str) -> None:
+    if (stop := runtime.rest_retries.pop(stat, None)) is not None:
+        stop()
+
+
+@callback
+def _async_unwatch(runtime: EnergyFlowMapperData, stat: str) -> None:
+    """Watch and remember nothing of the rest device `stat` any more."""
+    _async_cancel_wait(runtime, stat)
+    runtime.rest_gaps.pop(stat, None)
+
+
+@callback
+def _async_unwatch_gone(runtime: EnergyFlowMapperData, stats: set[str]) -> None:
+    """Watch only the rest devices `stats`."""
+    for stat in {*runtime.rest_waits, *runtime.rest_retries} - stats:
+        _async_cancel_retry(runtime, stat)
+        _async_unwatch(runtime, stat)
+
+
+@callback
 def async_cancel_rest_waits(runtime: EnergyFlowMapperData) -> None:
     """Stop waiting for the inputs of every rest device (on unload)."""
-    for unsub in runtime.rest_waits.values():
+    for unsub in [*runtime.rest_waits.values(), *runtime.rest_retries.values()]:
         unsub()
     runtime.rest_waits.clear()
+    runtime.rest_retries.clear()
+    runtime.rest_gaps.clear()
 
 
 def _loaded(hass: HomeAssistant, runtime: EnergyFlowMapperData) -> bool:
@@ -414,37 +599,281 @@ async def async_resync(hass: HomeAssistant, runtime: EnergyFlowMapperData) -> No
         _LOGGER.exception("Updating the rest devices failed")
 
 
-def _async_wait(
-    hass: HomeAssistant, runtime: EnergyFlowMapperData, stat: str, terms: list[Term]
+def _async_retry(
+    hass: HomeAssistant, runtime: EnergyFlowMapperData, stat: str
+) -> CALLBACK_TYPE:
+    """Sync again after `RETRY`; return what stops that."""
+
+    @callback
+    def _due(_now: datetime) -> None:
+        _async_resync_soon(hass, runtime, stat)
+
+    return async_call_later(hass, RETRY, _due)
+
+
+@callback
+def _async_resync_soon(
+    hass: HomeAssistant, runtime: EnergyFlowMapperData, stat: str
 ) -> None:
-    """Sync again once every input of `terms` has a number."""
+    hass.async_create_task(async_resync(hass, runtime), f"{DOMAIN} rest device {stat}")
+
+
+@callback
+def _async_forget_gaps(runtime: EnergyFlowMapperData) -> None:
+    """Forget the gaps of rest devices nothing watches any more."""
+    for stat in set(runtime.rest_gaps) - set(runtime.rest_waits):
+        del runtime.rest_gaps[stat]
+
+
+@callback
+def _async_retry_failed(
+    hass: HomeAssistant,
+    runtime: EnergyFlowMapperData,
+    stat: str,
+    device: dict[str, Any] | None,
+) -> None:
+    """Sync a rest device of the settings that failed again after `RETRY`.
+
+    What was watched until then still is. Nothing to try without its helper.
+    """
+    if device is None or not _loaded(hass, runtime):
+        return
+    entry_id = runtime.helpers.rest_helpers(stat).get("rest_energy")
+    if entry_id is None or hass.config_entries.async_get_entry(entry_id) is None:
+        return
+    runtime.rest_retries[stat] = _async_retry(hass, runtime, stat)
+
+
+def _async_wait(  # noqa: PLR0913, PLR0917
+    hass: HomeAssistant,
+    runtime: EnergyFlowMapperData,
+    stat: str,
+    terms: list[Term],
+    children: set[str],
+    unknown: set[str],
+) -> None:
+    """Sync again once every input of `terms` that is really needed has a number.
+
+    A child may miss, as the sync holds it at its last count; not one whose
+    last count was not known (`unknown`): the sync tries again after `RETRY`.
+    """
+    _async_unwatch(runtime, stat)
+    if not _loaded(hass, runtime):
+        return
 
     @callback
     def _changed(event: Event[EventStateChangedData]) -> None:
-        if rest_value(hass, terms, energy=True) is None:
+        missing = _without_number(hass, children)
+        if missing & unknown:
+            return
+        if rest_value(hass, terms, energy=True, held=dict.fromkeys(missing, 0)) is None:
             return
         _async_cancel_wait(runtime, stat)
-        hass.async_create_task(
-            async_resync(hass, runtime), f"{DOMAIN} rest device {stat}"
-        )
+        _async_resync_soon(hass, runtime, stat)
 
-    _async_cancel_wait(runtime, stat)
-    runtime.rest_waits[stat] = async_track_state_change_event(
+    unsub = async_track_state_change_event(
         hass, [entity for entity, _ in terms], _changed
     )
+    stop_retry = _async_retry(hass, runtime, stat) if unknown else None
+
+    @callback
+    def _stop() -> None:
+        unsub()
+        if stop_retry is not None:
+            stop_retry()
+
+    runtime.rest_waits[stat] = _stop
 
 
-async def _async_switch_off(
+def _state_energy(state: State | None) -> float | None:
+    """Return a state in kWh, None without a number or a known unit."""
+    if state is None or not _is_number(state.state):
+        return None
+    factor = unit_factor(state.attributes.get("unit_of_measurement"), "energy")
+    return float(state.state) * factor if factor is not None else None
+
+
+def _restarted(state: State | None, count: float | None) -> bool:
+    """Return True if a meter seems to have started again, at `count` before.
+
+    One that only counts up has once it reads less (more than rounding). A
+    `total` may count down (a circuit with solar): only if nearly nothing is
+    left of its count.
+    """
+    value = _state_energy(state)
+    if state is None or value is None or count is None:
+        return False
+    if state.attributes.get("state_class") == "total":
+        return abs(value) < RESTART_SHARE * count - COUNT_TOLERANCE
+    return value < count - COUNT_TOLERANCE
+
+
+def _last_count(held: float | None, gap: RestGap | None) -> float | None:
+    """Return the last count of a child: seen before its gap, else the held one."""
+    return gap.before if gap is not None and gap.before is not None else held
+
+
+def _missing_since(hass: HomeAssistant, entity_id: str) -> datetime:
+    """Return since when an entity has no number, as far as its state tells."""
+    state = hass.states.get(entity_id)
+    return state.last_changed if state is not None else dt_util.utcnow()
+
+
+class _ChildWatch:
+    """Syncs when the formula no longer fits what the children report.
+
+    `GAP_GRACE` after one lost its number (it is then held); at once when a
+    held one is back, or one is back with less than before (it is held until
+    it reads the old count again, or for `GAP_GRACE`: then it started again).
+    While the last count of a missing one is not known (`unknown`), after
+    `RETRY`.
+    """
+
+    def __init__(  # noqa: PLR0913, PLR0917
+        self,
+        hass: HomeAssistant,
+        runtime: EnergyFlowMapperData,
+        stat: str,
+        children: set[str],
+        held: Mapping[str, float],
+        unknown: set[str],
+    ) -> None:
+        """Take over the gaps the watch before has seen, and start."""
+        self._hass = hass
+        self._runtime = runtime
+        self._stat = stat
+        self._held = held
+        self._unknown = unknown
+        self._retry = dt_util.utcnow() + RETRY
+        self._timer: CALLBACK_TYPE | None = None
+        # What came back while the sync ran is still in here: seen by `_plan`.
+        self._gaps = {
+            entity: gap
+            for entity, gap in runtime.rest_gaps.get(stat, {}).items()
+            if entity in children
+        }
+        for entity in _without_number(hass, children) - set(self._gaps):
+            self._gaps[entity] = RestGap(_missing_since(hass, entity), None)
+        runtime.rest_gaps[stat] = self._gaps
+        self._unsub = async_track_state_change_event(hass, children, self._changed)
+        self._plan()
+
+    @callback
+    def stop(self) -> None:
+        """Listen to nothing any more."""
+        self._unsub()
+        self._stop_timer()
+
+    @callback
+    def _stop_timer(self) -> None:
+        if self._timer is not None:
+            self._timer()
+            self._timer = None
+
+    def _count(self, entity: str) -> float | None:
+        return _last_count(self._held.get(entity), self._gaps.get(entity))
+
+    def _when(self, entity: str, now: datetime) -> datetime | None:
+        """Return when the formula must change for a child; None if it fits."""
+        gap = self._gaps.get(entity)
+        count = self._count(entity)
+        held = entity in self._held
+        if not _has_number(self._hass, entity):
+            if held:
+                return now if count != self._held[entity] else None
+            if gap is None or entity in self._unknown:
+                return self._retry
+            return gap.since + GAP_GRACE
+        if held and _restarted(self._hass.states.get(entity), count):
+            if gap is None or gap.low is None:
+                self._gaps[entity] = RestGap(now, count, now)
+                return now + GAP_GRACE
+            return gap.low + GAP_GRACE
+        return now
+
+    @callback
+    def _plan(self) -> None:
+        self._stop_timer()
+        now = dt_util.utcnow()
+        due = [self._when(entity, now) for entity in {*self._held, *self._gaps}]
+        times = [time for time in due if time is not None]
+        if times and min(times) <= now:
+            _async_resync_soon(self._hass, self._runtime, self._stat)
+        elif times:
+            self._timer = async_call_later(self._hass, min(times) - now, self._due)
+
+    @callback
+    def _due(self, _now: datetime) -> None:
+        self._timer = None
+        _async_resync_soon(self._hass, self._runtime, self._stat)
+
+    @callback
+    def _changed(self, event: Event[EventStateChangedData]) -> None:
+        entity = event.data["entity_id"]
+        old, new = event.data["old_state"], event.data["new_state"]
+        had = old is not None and _is_number(old.state)
+        has = new is not None and _is_number(new.state)
+        gap = self._gaps.get(entity)
+        count = self._count(entity)
+        if had and has:
+            if gap is None or gap.low is None or _restarted(new, count):
+                return
+            self._gaps[entity] = replace(gap, low=None)
+        elif has:
+            self._back(entity, new, gap)
+        elif had:
+            # A 0 for a moment is not its count.
+            seen = None if _restarted(old, count) else _state_energy(old)
+            before = seen if seen is not None else count
+            since = gap.since if gap is not None else dt_util.utcnow()
+            self._gaps[entity] = RestGap(since, before)
+        else:
+            return
+        self._plan()
+
+    @callback
+    def _back(self, entity: str, state: State | None, gap: RestGap | None) -> None:
+        """Note that a child has a number again."""
+        self._unknown.discard(entity)
+        count = self._count(entity)
+        low = _restarted(state, count)
+        if low or entity in self._held:
+            now = dt_util.utcnow()
+            since = gap.since if gap is not None else now
+            self._gaps[entity] = RestGap(since, count, now if low else None)
+        else:
+            self._gaps.pop(entity, None)
+
+
+def _async_watch(  # noqa: PLR0913, PLR0917
+    hass: HomeAssistant,
+    runtime: EnergyFlowMapperData,
+    stat: str,
+    children: set[str],
+    held: Mapping[str, float],
+    unknown: set[str],
+) -> None:
+    """Watch the children of a rest device; the watch before listened until now."""
+    _async_cancel_wait(runtime, stat)
+    if _loaded(hass, runtime):
+        watch = _ChildWatch(hass, runtime, stat, children, held, unknown)
+        runtime.rest_waits[stat] = watch.stop
+
+
+async def _async_switch_off(  # noqa: PLR0913
     hass: HomeAssistant,
     helpers: CreatedHelpers,
     entry_id: str,
     record: Record,
     changes: dict[str, Any],
+    *,
+    step: float = 0.0,
 ) -> None:
     """Switch a helper off (`none`, unavailable) and save `changes` with it.
 
     A helper that was on hands its state over as `last` (energy; None if it
-    has no number, then the recorder's counts) and the user's availability.
+    has no number, then the recorder's counts), without a `step` in it that
+    is no consumption, and the user's availability.
     The record is saved first; a failed write is done again at the next sync,
     as the helper's options still show it on.
     """
@@ -452,7 +881,10 @@ async def _async_switch_off(
     if not off:
         changes = {**changes, "availability": own_availability(hass, entry_id)}
         if record.get("kind") == "rest_energy":
-            changes["last"] = _number(hass, record["entity_id"])
+            changes["held"] = None
+            changes["held_new"] = None
+            last = _number(hass, record["entity_id"])
+            changes["last"] = last - step if last is not None else None
     if any(record.get(key) != value for key, value in changes.items()):
         await helpers.async_update_record(entry_id, changes)
     if not off:
@@ -466,30 +898,48 @@ async def _async_rebase(  # noqa: PLR0913, PLR0917
     entry_id: str,
     record: Record,
     terms: list[Term],
+    children: set[str],
 ) -> None:
     """Write the energy formula of `terms` so that the state goes on.
 
-    While an input has no number the helper is switched off and waits for it.
+    A child without a number is held at its last count. While another input
+    has no number the helper is switched off and waits for it.
     """
     helpers = runtime.helpers
-    value = rest_value(hass, terms, energy=True)
+    off = is_switched_off(hass, entry_id)
+    # Not counted before (a new child, or the helper was off): what one of
+    # these used until it is back cannot be told from what it used earlier.
+    counted = set() if off else {entity for entity, _ in record.get("inputs") or []}
+    found = await _async_counts(
+        hass, runtime, stat, record, children, counted=counted, at_once=True
+    )
+    value = rest_value(hass, terms, energy=True, held=found.held)
     if value is None:
         changes = {"inputs": _lists(terms), "pending": True, "reason": None}
-        await _async_switch_off(hass, helpers, entry_id, record, changes)
-        _async_wait(hass, runtime, stat, terms)
+        await _async_switch_off(
+            hass, helpers, entry_id, record, changes, step=found.step
+        )
+        _async_wait(hass, runtime, stat, terms, children, found.unknown)
         return
-    off = is_switched_off(hass, entry_id)
-    offset = round(await _async_base(hass, record, off=off) - value, ENERGY_DECIMALS)
+    now = None if off else _number(hass, record["entity_id"])
+    base = (
+        now - found.step
+        if now is not None
+        else await _async_base(hass, record, off=off)
+    )
+    offset = round(base - value, ENERGY_DECIMALS)
     await async_update_template(
         hass,
         entry_id,
-        rest_energy_template(terms, offset),
+        rest_energy_template(terms, offset, found.held),
         availability=record.get("availability"),
     )
+    _forget_done(runtime, stat, found)
     await helpers.async_update_record(
         entry_id,
         {
             "inputs": _lists(terms),
+            **found.record(),
             "offset": offset,
             "pending": False,
             "reason": None,
@@ -497,6 +947,245 @@ async def _async_rebase(  # noqa: PLR0913, PLR0917
             "availability": None,
         },
     )
+    _async_watch(hass, runtime, stat, children, found.held, found.unknown)
+
+
+def _held(record: Record) -> dict[str, float]:
+    """Return the held children of an energy record: statistic -> kWh."""
+    held = record.get("held")
+    return dict(held) if isinstance(held, dict) else {}
+
+
+def _held_new(record: Record) -> set[str]:
+    """Return the held children the formula never counted live."""
+    return set(record.get("held_new") or [])
+
+
+@dataclass
+class _Counts:
+    """What a new energy formula counts for the children that need a look."""
+
+    # Children to write with their last count, and those of them whose
+    # consumption until they are back is not to be booked.
+    held: dict[str, float] = field(default_factory=dict)
+    new: set[str] = field(default_factory=set)
+    # Children without a number whose last count is not known.
+    unknown: set[str] = field(default_factory=set)
+    resets: dict[str, str] = field(default_factory=dict)
+    # The live count of those found now to have started again.
+    restarted: dict[str, float] = field(default_factory=dict)
+    # What the offset takes up when only these children change (kWh).
+    shift: float = 0.0
+    # What the helper's state has too much now, as it is no consumption (kWh).
+    step: float = 0.0
+    # The gaps the new formula has dealt with.
+    done: dict[str, RestGap] = field(default_factory=dict)
+
+    def record(self) -> dict[str, Any]:
+        """Return the fields of the energy record."""
+        return {
+            "held": self.held or None,
+            "held_new": sorted(self.new) or None,
+            "resets": self.resets or None,
+        }
+
+
+async def _async_find_counts(  # noqa: PLR0913
+    hass: HomeAssistant,
+    runtime: EnergyFlowMapperData,
+    stat: str,
+    record: Record,
+    children: set[str],
+    *,
+    counted: set[str],
+) -> dict[str, RestGap]:
+    """Return the gaps of `stat`, with the last counts the recorder knows.
+
+    It is asked for a child without a number whose count before was not seen
+    and, at the first sync after a start, for every child the formula counts:
+    one may have started again meanwhile.
+    """
+    known = _held(record)
+    resets = record.get("resets") or {}
+    first = stat not in runtime.rest_gaps
+    gaps = runtime.rest_gaps.setdefault(stat, {})
+    # What the formula counts was recorded about as long as the rest itself;
+    # a much older count says nothing about it.
+    until = (
+        await _async_recorded_until(hass, record["entity_id"])
+        if first or gaps or _without_number(hass, children)
+        else None
+    )
+    for entity in sorted(children - set(known)):
+        if (gap := gaps.get(entity)) is not None:
+            ask = gap.before is None
+        else:
+            compare = first and entity in counted and until is not None
+            ask = compare or not _has_number(hass, entity)
+        count = None
+        if ask:
+            limits = [
+                dt_util.parse_datetime(resets[entity]) if entity in resets else None,
+                until - STALE if until is not None and entity in counted else None,
+            ]
+            after = max((time for time in limits if time is not None), default=None)
+            count = await _async_last_energy(hass, entity, after)
+        # Read after the lookup; a watch may have seen more meanwhile.
+        gap = gaps.get(entity)
+        if gap is not None:
+            if gap.before is None and count is not None:
+                gaps[entity] = replace(gap, before=count)
+        elif not _has_number(hass, entity):
+            gaps[entity] = RestGap(_missing_since(hass, entity), count)
+        elif _restarted(hass.states.get(entity), count):
+            gaps[entity] = RestGap(dt_util.utcnow(), count)
+    return gaps
+
+
+def _started_again(gap: RestGap, now: datetime) -> bool:
+    """Return True if a child reads less than before for long enough."""
+    return gap.low is not None and now - gap.low >= GAP_GRACE
+
+
+def _never_live(record: Record, entity: str, gap: RestGap | None) -> bool:
+    """Return True for a held child no formula counted live, not back since."""
+    count = _last_count(None, gap)
+    return entity in _held_new(record) and (
+        count is None or count <= _held(record).get(entity, 0.0)
+    )
+
+
+def _add_amounts(  # noqa: PLR0913
+    found: _Counts,
+    record: Record,
+    entity: str,
+    *,
+    count: float,
+    value: float | None,
+    reset: bool,
+) -> None:
+    """Add what one counted child moves; `value` is None without a number."""
+    before = _held(record).get(entity)
+    live = value if value is not None else count
+    following = found.held.get(entity, live)
+    # What it really counted, as far as it is to be booked.
+    if before is not None and entity in _held_new(record):
+        real = before
+    else:
+        real = count if reset else following
+    # What the helper's state has for it now.
+    shown = max((c for c in (value, before) if c is not None), default=count)
+    found.shift += following - real
+    found.step += real - shown
+
+
+async def _async_counts(  # noqa: PLR0913
+    hass: HomeAssistant,
+    runtime: EnergyFlowMapperData,
+    stat: str,
+    record: Record,
+    children: set[str],
+    *,
+    counted: set[str],
+    at_once: bool,
+) -> _Counts:
+    """Return what the next formula counts for children with a gap.
+
+    `counted` are the children the formula counts now. A missing child is
+    held after `GAP_GRACE` (`at_once`: now), one that is held stays so. Back,
+    its live count is used again; what it counted meanwhile is booked, except
+    for one the formula never counted live (`held_new`). One that is back
+    with less than before is held too; only after `GAP_GRACE` it counts as
+    started again, and the offset takes up the difference.
+    """
+    gaps = await _async_find_counts(
+        hass, runtime, stat, record, children, counted=counted
+    )
+    # Nothing is awaited from here on.
+    now = dt_util.utcnow()
+    known = _held(record)
+    found = _Counts(
+        resets={e: t for e, t in (record.get("resets") or {}).items() if e in children}
+    )
+    for entity in sorted(children & {*known, *gaps}):
+        gap = gaps.get(entity) or RestGap(now, known.get(entity))
+        count = _last_count(known.get(entity), gap)
+        missing = not _has_number(hass, entity)
+        value = _value(hass, entity, "energy")
+        reset = False
+        if missing:
+            if count is None:
+                found.unknown.add(entity)
+                continue
+            if not (at_once or entity in known or now - gap.since >= GAP_GRACE):
+                continue
+            hold = True
+        elif hold := _restarted(hass.states.get(entity), count):
+            gap = gaps[entity] = RestGap(gap.since, count, gap.low or now)
+            reset = _started_again(gap, now)
+            hold = not reset
+        if not hold:
+            found.done[entity] = gap
+        if reset and value is not None:
+            found.resets[entity] = now.isoformat()
+            found.restarted[entity] = value
+        if count is None or (value is None and not missing):
+            continue  # Nothing known to go on from, or an unknown unit.
+        if hold:
+            found.held[entity] = count
+            if entity not in counted or _never_live(record, entity, gap):
+                found.new.add(entity)
+        if entity in counted:
+            _add_amounts(found, record, entity, count=count, value=value, reset=reset)
+    return found
+
+
+@callback
+def _forget_done(runtime: EnergyFlowMapperData, stat: str, found: _Counts) -> None:
+    """Forget the gaps a written formula has dealt with.
+
+    One that went on meanwhile stays; if its meter started again, with the
+    count the formula goes on from now.
+    """
+    gaps = runtime.rest_gaps.get(stat, {})
+    for entity, gap in found.done.items():
+        if (seen := gaps.get(entity)) is gap:
+            del gaps[entity]
+        elif seen is not None and entity in found.restarted:
+            gaps[entity] = RestGap(seen.since, found.restarted[entity])
+
+
+async def _async_bridge_gaps(  # noqa: PLR0913, PLR0917
+    hass: HomeAssistant,
+    runtime: EnergyFlowMapperData,
+    stat: str,
+    entry_id: str,
+    record: Record,
+    terms: list[Term],
+    children: set[str],
+) -> None:
+    """Hold children that went missing, let go of those that are back.
+
+    The offset stays, so everything the other meters counted since is booked
+    as if nothing had happened; it only takes up what is no consumption
+    (`_async_counts`), so a child's return makes no step.
+    """
+    found = await _async_counts(
+        hass, runtime, stat, record, children, counted=children, at_once=False
+    )
+    before = float(record.get("offset") or 0.0)
+    offset = round(before + found.shift, ENERGY_DECIMALS + 1)
+    if found.held != _held(record) or offset != before:
+        await async_update_template(
+            hass, entry_id, rest_energy_template(terms, offset, found.held)
+        )
+        _forget_done(runtime, stat, found)
+        await runtime.helpers.async_update_record(
+            entry_id, {**found.record(), "offset": offset}
+        )
+    else:
+        _forget_done(runtime, stat, found)
+    _async_watch(hass, runtime, stat, children, found.held, found.unknown)
 
 
 async def _async_set_power(
@@ -519,7 +1208,7 @@ async def _async_set_power(
         availability=record.get("availability"),
     )
     await helpers.async_update_record(
-        entry_id, {"inputs": _lists(terms), "availability": None}
+        entry_id, {"inputs": _lists(terms), "gaps": True, "availability": None}
     )
 
 
@@ -547,10 +1236,16 @@ async def _async_reuse_power(  # noqa: PLR0913, PLR0917
 def _power_in_line(
     hass: HomeAssistant, entry_id: str, record: Record, terms: list[Term] | None
 ) -> bool:
-    """Return True if the power helper counts `terms` (off without terms)."""
-    return record.get("inputs") == _lists(terms) and is_switched_off(
-        hass, entry_id
-    ) == (not terms)
+    """Return True if the power helper counts `terms` (off without terms).
+
+    One 0.14.0 wrote (without `gaps`) is not: a child without a number still
+    stops it.
+    """
+    return (
+        record.get("inputs") == _lists(terms)
+        and (not terms or bool(record.get("gaps")))
+        and is_switched_off(hass, entry_id) == (not terms)
+    )
 
 
 def _energy_in_line(
@@ -720,10 +1415,13 @@ async def _async_sync_rest(  # noqa: PLR0913
     power_id = await _async_sync_power(
         hass, helpers, stat, energy_id, device, delete=delete, moved=moved
     )
+    if power_id is not None and hass.config_entries.async_get_entry(power_id) is None:
+        power_id = None  # Deleted by hand: nothing to write.
     record = helpers.record(energy_id) or {}
     power = helpers.record(power_id) if power_id is not None else None
     powered = power is not None and device.get(RATE) == power.get("entity_id")
     if not counting:
+        _async_unwatch(runtime, stat)
         if power_id is not None and power is not None:
             await _async_set_power(hass, helpers, power_id, power, None)
         await _async_park(hass, helpers, energy_id, record, None)
@@ -731,21 +1429,41 @@ async def _async_sync_rest(  # noqa: PLR0913
     # The settings alone show most changes; only then are the inputs looked
     # up in the recorder (external statistics, daily resets).
     pure = rest_inputs(prefs, parent, helpers.rests())
-    if _energy_in_line(hass, energy_id, record, pure.energy) and (
-        power_id is None
-        or power is None
-        or _power_in_line(hass, power_id, power, pure.power if powered else None)
+    children = rest_child_stats(prefs, parent, helpers.rests())
+    if (
+        pure.energy is not None
+        and _energy_in_line(hass, energy_id, record, pure.energy)
+        and (
+            power_id is None
+            or power is None
+            or _power_in_line(hass, power_id, power, pure.power if powered else None)
+        )
     ):
+        await _async_bridge_gaps(
+            hass, runtime, stat, energy_id, record, pure.energy, children
+        )
         return
     inputs = await async_rest_inputs(hass, helpers, prefs, parent)
+    # A failure of the power must not stop the energy.
+    failure: Exception | None = None
     if power_id is not None and power is not None:
         terms = inputs.power if powered else None
-        await _async_set_power(hass, helpers, power_id, power, terms)
+        try:
+            await _async_set_power(hass, helpers, power_id, power, terms)
+        except Exception as err:  # noqa: BLE001
+            failure = err
     if inputs.energy is None:
+        _async_unwatch(runtime, stat)
         await _async_park(hass, helpers, energy_id, record, inputs.energy_reason)
-        return
-    if not _energy_in_line(hass, energy_id, record, inputs.energy):
-        await _async_rebase(hass, runtime, stat, energy_id, record, inputs.energy)
+    else:
+        update = (
+            _async_bridge_gaps
+            if _energy_in_line(hass, energy_id, record, inputs.energy)
+            else _async_rebase
+        )
+        await update(hass, runtime, stat, energy_id, record, inputs.energy, children)
+    if failure is not None:
+        raise failure
 
 
 async def _async_park(
@@ -1009,11 +1727,10 @@ async def async_sync(  # noqa: PLR0913
                     _LOGGER.exception("Rest device %s could not be made", item["stat"])
                     failed.append(item["stat"])
     rests = helpers.rests()
-    for stat in [stat for stat in runtime.rest_waits if stat not in rests]:
-        _async_cancel_wait(runtime, stat)
+    _async_unwatch_gone(runtime, set(rests) & set(devices))
     counting = counting_rests(prefs, rests)
     for stat in rests:
-        _async_cancel_wait(runtime, stat)
+        _async_cancel_retry(runtime, stat)
         device = devices.get(stat)
         try:
             if device is not None:
@@ -1042,6 +1759,8 @@ async def async_sync(  # noqa: PLR0913
         except Exception:
             _LOGGER.exception("Rest device %s could not be updated", stat)
             failed.append(stat)
+            _async_retry_failed(hass, runtime, stat, device)
+    _async_forget_gaps(runtime)
     try:
         await helpers.async_prune_removed(set(devices) | backed_up)
     except Exception:

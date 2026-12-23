@@ -40,6 +40,7 @@ from custom_components.energy_flow_mapper.hierarchy import (
     plausibility,
     power_stats,
     prefs_hash,
+    rest_child_stats,
     rest_inputs,
     rest_parent,
     source_energy_stats,
@@ -2612,6 +2613,29 @@ def test_rest_inputs_of_home_with_home_meter() -> None:
     sources[0].pop("stat_rate")
     no_rate = _rest_prefs(data["device_consumption"], sources)
     assert rest_inputs(no_rate, HOME, ["r"]).power_reason == "no_power"
+
+
+def test_rest_child_stats_are_the_devices_that_may_miss() -> None:
+    """The children, without rests; at Home none that is a source as well."""
+    prefs = {
+        "energy_sources": [
+            {"type": "grid", "stat_energy_from": "grid"},
+            {
+                "type": "battery",
+                "stat_energy_from": "battery_out",
+                "stat_energy_to": "battery_in",
+            },
+        ],
+        "device_consumption": [
+            {"stat_consumption": "a"},
+            {"stat_consumption": "a1", "included_in_stat": "a"},
+            {"stat_consumption": "a_rest", "included_in_stat": "a"},
+            {"stat_consumption": "battery_in"},
+        ],
+    }
+    assert rest_child_stats(prefs, "a", ["a_rest"]) == {"a1"}
+    assert rest_child_stats(prefs, HOME, ["a_rest"]) == {"a"}
+    assert rest_child_stats(prefs, "nobody", []) == set()
 
 
 def test_rest_inputs_reasons() -> None:

@@ -219,13 +219,15 @@ class _Term:
     """One input of a template: its variable, entity and sign.
 
     `coef` is the input's factor (1, -1 or -2). A `zero` input that is not a
-    number counts as 0; any other makes the template `none`.
+    number counts as 0, a `held` one as that value (in kWh or W; with a number
+    it never counts less). Any other makes the template `none`.
     """
 
     name: str
     entity: str
     coef: int = 1
     zero: bool = False
+    held: float | None = None
 
 
 def _read(term: _Term, table: str) -> tuple[str, str, str]:
@@ -244,6 +246,12 @@ def _read(term: _Term, table: str) -> tuple[str, str, str]:
         f"{{% set {unit} = state_attr('{term.entity}', '{UNIT}') %}}"
     )
     value = f"{var} | float * {table}[{unit}]"
+    if term.held is not None:
+        return (
+            sets,
+            f"({unit} in {table} or not {var} | is_number)",
+            f"([{value}, {term.held!r}] | max if {var} | is_number else {term.held!r})",
+        )
     if term.zero:
         return (
             sets,

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from freezegun.api import FrozenDateTimeFactory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
@@ -21,13 +23,18 @@ from custom_components.energy_flow_mapper import (
 )
 from custom_components.energy_flow_mapper.const import DOMAIN
 from custom_components.energy_flow_mapper.device_rules import Method
+from custom_components.energy_flow_mapper.models import RestGap
 from custom_components.energy_flow_mapper.untracked_meter import (
     rest_energy_template,
     rest_power_template,
     rest_value,
 )
 
-from .common import MockConfigEntry, WebSocketGenerator
+from .common import (
+    MockConfigEntry,
+    WebSocketGenerator,
+    async_fire_time_changed,
+)
 from .conftest import ENERGY_PREFS, _meter
 from .test_websocket import send
 
@@ -942,7 +949,7 @@ async def test_sync_waits_for_inputs_before_rebasing(
     record = _energy_record(runtime, REST)
     assert record["pending"] is False
     assert record["offset"] == pytest.approx(-3.5)
-    assert runtime.rest_waits == {}
+    assert not record.get("held")
     _meter(hass, MAIN, state="13.5")
     await hass.async_block_till_done()
     assert _number(hass, REST) == 3.0
@@ -1528,7 +1535,8 @@ async def test_sync_pending_without_a_number_goes_on_from_the_recorder(
     """Going pending without a number keeps no old `last`; the recorder's counts."""
     runtime = loaded_entry.runtime_data
     prefs = await _unparked_at_40(hass, runtime, monkeypatch)
-    _meter(hass, "sensor.kitchen_energy", state="unavailable")
+    main = _number(hass, MAIN)
+    _meter(hass, MAIN, state="unavailable")
     _meter(hass, "sensor.coffee_energy", state="2.0")
     _device(prefs, "sensor.coffee_energy")["included_in_stat"] = MAIN
     await energy_access.async_write(
@@ -1538,7 +1546,7 @@ async def test_sync_pending_without_a_number_goes_on_from_the_recorder(
     record = _energy_record(runtime, REST)
     assert record["pending"] is True
     assert record["last"] is None
-    _meter(hass, "sensor.kitchen_energy", state="4.0")
+    _meter(hass, MAIN, state=str(main))
     await hass.async_block_till_done()
     assert _number(hass, REST) == 40.0
     assert _energy_record(runtime, REST)["pending"] is False
@@ -2073,3 +2081,1136 @@ async def test_sync_deletes_only_what_the_write_sent_without(
     # What the write did not send is deleted.
     assert await _sync(hass, runtime, without, before=prefs, written=without) == []
     assert helpers.rests() == []
+
+
+# --- Child devices that are unavailable for a while --------------------------
+
+KITCHEN = "sensor.kitchen_energy"
+
+
+@pytest.fixture
+def last_energy(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
+    """Return what the recorder holds: the last kWh of each meter."""
+    known: dict[str, float] = {KITCHEN: 4.0}
+
+    async def fake(hass: HomeAssistant, entity_id: str, *_: Any) -> float | None:
+        return known.get(entity_id)
+
+    async def until(hass: HomeAssistant, entity_id: str) -> datetime:
+        return dt_util.utcnow()
+
+    monkeypatch.setattr(untracked_meter, "_async_last_energy", fake)
+    monkeypatch.setattr(untracked_meter, "_async_recorded_until", until)
+    return known
+
+
+async def _pass(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, seconds: float
+) -> None:
+    """Let `seconds` pass, with the timers and syncs that are due."""
+    freezer.tick(seconds)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def _written_main_rest(
+    hass: HomeAssistant, runtime: Any
+) -> tuple[dict[str, Any], dict[str, str | None]]:
+    """Make the rest of Main and write it to the settings; it reads 2 kWh."""
+    prefs, made = await _main_rest(hass, runtime)
+    await energy_access.async_write(
+        hass, {"device_consumption": prefs["device_consumption"]}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert _energy_record(runtime, REST)["saved"] is True
+    return prefs, made
+
+
+async def _spin() -> None:
+    """Let what is due run while a sync waits for the lock.
+
+    `async_block_till_done` would wait for that sync, too.
+    """
+    for _ in range(20):
+        await asyncio.sleep(0)
+
+
+def _gone(hass: HomeAssistant, *entities: str) -> None:
+    for entity in entities:
+        hass.states.async_set(entity, "unavailable", {})
+
+
+async def test_rest_energy_template_holds_a_missing_input(hass: HomeAssistant) -> None:
+    """A held input reads its held value without a number, never less with one."""
+    _energy_states(hass)
+    held = {"sensor.a": 3.0}
+    template = rest_energy_template(TERMS, -5, held)
+    assert render(hass, template) == 0.0
+    _gone(hass, "sensor.a")
+    assert render(hass, template) == 0.0
+    assert rest_value(hass, TERMS, energy=True, held=held) == 5.0
+    # Back with more: what it counted meanwhile is no rest.
+    _set(hass, "sensor.a", "3500", "Wh")
+    assert render(hass, template) == -0.5
+    assert rest_value(hass, TERMS, energy=True, held=held) == 4.5
+    # Back from 0 (a meter that lost its count): no jump.
+    _set(hass, "sensor.a", "0.1", "kWh")
+    assert render(hass, template) == 0.0
+    assert rest_value(hass, TERMS, energy=True, held=held) == 5.0
+    # A number in a unit nobody knows, or another input missing: none.
+    _set(hass, "sensor.a", "3", "bananas")
+    assert render(hass, template) is None
+    assert rest_value(hass, TERMS, energy=True, held=held) is None
+    _gone(hass, "sensor.a", "sensor.b")
+    assert render(hass, template) is None
+
+
+async def test_rest_power_template_counts_a_missing_child_as_zero(
+    hass: HomeAssistant,
+) -> None:
+    """As in the panel; without the parent's power there is none."""
+    terms = [("sensor.p", 1), ("sensor.a", -1), ("sensor.b", -1)]
+    _set(hass, "sensor.p", "500", "W")
+    _set(hass, "sensor.a", "0.2", "kW")
+    _set(hass, "sensor.b", "50", "W")
+    template = rest_power_template(terms)
+    assert render(hass, template) == 250.0
+    _gone(hass, "sensor.a")
+    assert render(hass, template) == 450.0
+    _gone(hass, "sensor.p")
+    assert render(hass, template) is None
+
+
+async def test_missing_child_is_held_and_comes_back_without_a_jump(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The rest counts on without the kitchen, and with it once it is back."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    offset = _energy_record(runtime, REST)["offset"]
+
+    _gone(hass, KITCHEN, "sensor.kitchen_power")
+    await hass.async_block_till_done()
+    assert _number(hass, REST_POWER) == 500.0
+    assert _number(hass, REST) is None  # Only for the first minutes.
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+    record = _energy_record(runtime, REST)
+    assert record["held"] == {KITCHEN: 4.0}
+    assert record["offset"] == offset
+    assert record["pending"] is False
+
+    # What Main uses meanwhile counts, also right after the outage began.
+    _meter(hass, MAIN, state="13.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 3.0
+
+    # The kitchen counted 0.4 kWh meanwhile: that is no rest.
+    _meter(hass, KITCHEN, state="4.4")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 2.6
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.6
+    record = _energy_record(runtime, REST)
+    assert not record["held"]
+    assert record["offset"] == offset
+    _meter(hass, KITCHEN, state="5.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 2.0
+
+
+async def test_child_that_lost_its_count_comes_back_without_a_jump(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A plug that starts again at 0 after the outage books nothing."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 130)
+    _meter(hass, KITCHEN, state="0.1")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 2.0
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+    assert not _energy_record(runtime, REST)["held"]
+    _meter(hass, KITCHEN, state="0.6")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 1.5
+
+
+async def test_short_outage_changes_no_formula(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A child back within the grace time leaves the helper as it is."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    before = _energy_record(runtime, REST)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 60)
+    _meter(hass, KITCHEN, state="4.0")
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+    assert _energy_record(runtime, REST) == before
+
+
+async def test_missing_parent_gives_no_energy(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The circuit's own meter is never replaced by an old value."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    last_energy[MAIN] = 12.0
+    _gone(hass, MAIN)
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) is None
+    assert not _energy_record(runtime, REST).get("held")
+    _meter(hass, MAIN, state="12.5")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 2.5
+
+
+async def test_two_children_come_and_go(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Each missing child is held for itself; the state never jumps."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    _meter(hass, "sensor.garage_energy", state="3.0")
+    last_energy["sensor.garage_energy"] = 3.0
+    _garage_below_main(prefs)
+    await energy_access.async_write(
+        hass, {"device_consumption": prefs["device_consumption"]}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 130)
+    _gone(hass, "sensor.garage_energy")
+    await _pass(hass, freezer, 130)
+    assert _energy_record(runtime, REST)["held"] == {
+        KITCHEN: 4.0,
+        "sensor.garage_energy": 3.0,
+    }
+    assert _number(hass, REST) == 2.0
+    _meter(hass, KITCHEN, state="4.0")
+    await _pass(hass, freezer, 130)
+    assert _energy_record(runtime, REST)["held"] == {"sensor.garage_energy": 3.0}
+    assert _number(hass, REST) == 2.0
+
+
+async def test_missing_child_does_not_block_a_changed_formula(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+) -> None:
+    """A device added while another one is unavailable: held at once."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    assert await _sync(hass, runtime, prefs) == []
+    _gone(hass, KITCHEN)
+    last_energy[REST] = 2.0
+    _meter(hass, "sensor.garage_energy", state="3.0")
+    _garage_below_main(prefs)
+
+    async def recorded(hass: HomeAssistant, entity_id: str) -> float | None:
+        return 2.0
+
+    untracked = pytest.MonkeyPatch()
+    untracked.setattr(untracked_meter, "_async_recorded_value", recorded)
+    assert await _sync(hass, runtime, prefs) == []
+    untracked.undo()
+    assert _number(hass, REST) == 2.0
+    record = _energy_record(runtime, REST)
+    assert record["held"] == {KITCHEN: 4.0}
+    assert record["pending"] is False
+
+
+async def test_child_without_any_known_value_waits(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a last value nothing can be held; it is looked up again later."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    last_energy.clear()
+    _gone(hass, KITCHEN)
+    await hass.async_block_till_done()
+    # As after a restart: its count before was not seen.
+    runtime.rest_gaps[REST][KITCHEN] = RestGap(dt_util.utcnow(), None)
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) is None
+    calls: list[str] = []
+    resync = untracked_meter.async_resync
+
+    async def count(*args: Any) -> None:
+        calls.append("sync")
+        await resync(*args)
+
+    monkeypatch.setattr(untracked_meter, "async_resync", count)
+    await _pass(hass, freezer, 300)
+    assert calls == []
+    # Its first statistics are there by the next try.
+    last_energy[KITCHEN] = 4.0
+    await _pass(hass, freezer, 310)
+    assert calls == ["sync"]
+    assert _number(hass, REST) == 2.0
+    await _pass(hass, freezer, 3600)
+    assert calls == ["sync"]
+
+
+async def test_child_once_unknown_is_held_in_its_next_outage(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A last count nobody knew says nothing about the next outage."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    last_energy.clear()
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 60)
+    runtime.rest_gaps[REST][KITCHEN] = RestGap(dt_util.utcnow(), None)
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) is None
+    _meter(hass, KITCHEN, state="4.0")
+    await _pass(hass, freezer, 5)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+
+
+async def test_flapping_child_is_held_at_its_newest_count(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A device that is back only for a moment does not fall back in time."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 130)
+    _meter(hass, MAIN, state="42.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 32.0
+    for _ in range(3):
+        _meter(hass, KITCHEN, state="34.0")
+        await _pass(hass, freezer, 30)
+        assert _number(hass, REST) == 2.0
+        _gone(hass, KITCHEN)
+        await _pass(hass, freezer, 130)
+        # The statistics still say 4; it was seen at 34.
+        assert _energy_record(runtime, REST)["held"] == {KITCHEN: 34.0}
+        assert _number(hass, REST) == 2.0
+
+
+async def test_child_that_restarts_quickly_at_0_makes_no_jump(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A plug that reboots within seconds and lost its count books nothing."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 30)
+    _meter(hass, KITCHEN, state="0.0")
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert _number(hass, REST) == 2.0
+    # Whether the count is lost shows after a while; from then on it counts.
+    _meter(hass, KITCHEN, state="0.5")
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+    assert runtime.rest_gaps[REST] == {}
+    assert not _energy_record(runtime, REST)["held"]
+    _meter(hass, KITCHEN, state="0.8")
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 1.7
+
+
+@pytest.mark.parametrize("outage", [30, 130])
+async def test_child_that_reads_0_for_a_moment_changes_nothing(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    outage: int,
+) -> None:
+    """Some integrations report 0 after a reconnect, then the real count."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    offset = _energy_record(runtime, REST)["offset"]
+    for _ in range(2):
+        _gone(hass, KITCHEN)
+        await _pass(hass, freezer, outage)
+        _meter(hass, KITCHEN, state="0")
+        await _pass(hass, freezer, 2)
+        assert _number(hass, REST) == 2.0
+        _meter(hass, KITCHEN, state="4.0")
+        await _pass(hass, freezer, 130)
+        assert _number(hass, REST) == 2.0
+        record = _energy_record(runtime, REST)
+        assert record["offset"] == offset
+        assert not record["held"]
+        assert runtime.rest_gaps[REST] == {}
+
+
+@pytest.mark.parametrize("back_first", [False, True])
+async def test_child_that_lost_its_count_during_a_restart(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    back_first: bool,
+) -> None:
+    """A power cut restarts Home Assistant and the plug, which starts at 0."""
+    await _written_main_rest(hass, loaded_entry.runtime_data)
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    _gone(hass, KITCHEN)
+    if back_first:
+        _meter(hass, KITCHEN, state="0.0")
+    assert await hass.config_entries.async_setup(loaded_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await _pass(hass, freezer, 30)
+    _meter(hass, KITCHEN, state="0.0")
+    await _pass(hass, freezer, 1)
+    assert _number(hass, REST) == 2.0
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+    record = _energy_record(loaded_entry.runtime_data, REST)
+    assert not record["held"]
+    assert list(record["resets"]) == [KITCHEN]
+    _meter(hass, KITCHEN, state="0.5")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 1.5
+
+
+async def test_count_before_a_known_reset_is_not_used_again(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a second restart the statistics may still say the old count."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 30)
+    _meter(hass, KITCHEN, state="0.0")
+    await _pass(hass, freezer, 1)
+    await _pass(hass, freezer, 130)
+    asked: list[datetime | None] = []
+    reset = dt_util.parse_datetime(_energy_record(runtime, REST)["resets"][KITCHEN])
+
+    async def stale(
+        hass: HomeAssistant, entity_id: str, after: datetime | None = None
+    ) -> float | None:
+        asked.append(after)
+        return None if after == reset else 4.0
+
+    monkeypatch.setattr(untracked_meter, "_async_last_energy", stale)
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    assert await hass.config_entries.async_setup(loaded_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await _pass(hass, freezer, 130)
+    assert asked
+    assert _number(hass, REST) == 2.0
+
+
+async def test_changed_formula_takes_over_no_step(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+) -> None:
+    """The child missing at the create is back before the save, with a new one."""
+    runtime = loaded_entry.runtime_data
+    _gone(hass, KITCHEN)
+    prefs = await energy_access.async_get_prefs(hass)
+    made = await untracked_meter.async_create_rest(
+        hass, runtime.helpers, prefs, MAIN, "Main rest", "Main rest power"
+    )
+    _add_rest(prefs, made)
+    _meter(hass, KITCHEN, state="34.0")
+    _meter(hass, "sensor.garage_energy", state="3.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == -30.0  # Nothing watches a draft.
+    _garage_below_main(prefs)
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST) == 0.0
+
+
+async def test_changed_formula_keeps_what_a_flapping_child_counted(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A child back and gone while a save holds the lock is held at its new count."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _written_main_rest(hass, runtime)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 130)
+    _meter(hass, MAIN, state="42.0")
+    async with runtime.lock:
+        _meter(hass, KITCHEN, state="34.0")
+        await _spin()
+        _gone(hass, KITCHEN)
+        await _spin()
+        _meter(hass, "sensor.garage_energy", state="3.0")
+        _garage_below_main(prefs)
+        await untracked_meter.async_sync(hass, runtime, prefs, delete=False)
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 2.0
+    assert _energy_record(runtime, REST)["held"] == {KITCHEN: 34.0}
+
+
+async def test_child_back_and_gone_while_the_sync_waits(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The count of its short return is the one it is held at."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 130)
+    _meter(hass, MAIN, state="42.0")
+    async with runtime.lock:
+        _meter(hass, KITCHEN, state="34.0")
+        await _spin()
+        _gone(hass, KITCHEN)
+        await _spin()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert _number(hass, REST) == 2.0
+    assert _energy_record(runtime, REST)["held"] == {KITCHEN: 34.0}
+
+
+async def test_child_that_restarts_at_0_during_a_sync(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The watch listens until the next one takes over."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _written_main_rest(hass, runtime)
+    bridge = untracked_meter._async_bridge_gaps
+
+    async def slow(*args: Any) -> None:
+        _gone(hass, KITCHEN)
+        await _spin()
+        _meter(hass, KITCHEN, state="0.0")
+        await _spin()
+        monkeypatch.setattr(untracked_meter, "_async_bridge_gaps", bridge)
+        await bridge(*args)
+
+    monkeypatch.setattr(untracked_meter, "_async_bridge_gaps", slow)
+    assert await _sync(hass, runtime, prefs, delete=False) == []
+    await _pass(hass, freezer, 1)
+    assert _number(hass, REST) == 2.0
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+    assert not _energy_record(runtime, REST)["held"]
+
+
+async def test_correction_is_not_made_twice(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record could not be saved after the formula was written."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 30)
+    _meter(hass, KITCHEN, state="0.0")
+    await _pass(hass, freezer, 1)
+    update = runtime.helpers.async_update_record
+
+    async def fail(*args: Any) -> None:
+        await update(*args)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(runtime.helpers, "async_update_record", fail)
+    await _pass(hass, freezer, 130)
+    monkeypatch.setattr(runtime.helpers, "async_update_record", update)
+    await _pass(hass, freezer, 610)
+    assert _number(hass, REST) == 2.0
+
+
+async def test_deleted_power_helper_does_not_stop_the_energy(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Deleted by hand under 0.14.0: nothing to write, the energy goes on."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    helpers = runtime.helpers
+    power_id = helpers.rest_helpers(REST)["rest_power"]
+    record = {**helpers.record(power_id), "gaps": None}
+    await hass.config_entries.async_remove(power_id)
+    await hass.async_block_till_done()
+    await helpers.async_add(power_id, record)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+    assert "could not be updated" not in caplog.text
+
+
+async def test_failing_power_helper_does_not_stop_the_energy(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The energy is brought in line, and the failure is still reported."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _written_main_rest(hass, runtime)
+
+    async def fail(*args: Any) -> None:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(untracked_meter, "_async_set_power", fail)
+    _meter(hass, "sensor.garage_energy", state="3.0")
+    _garage_below_main(prefs)
+    assert await _sync(hass, runtime, prefs) == [REST]
+    assert _number(hass, REST) == 2.0
+    assert REST in runtime.rest_waits
+    assert REST in runtime.rest_retries
+
+
+async def test_restart_while_a_child_reads_less_than_before(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Held at its last count; whether it started again is judged anew."""
+    await _written_main_rest(hass, loaded_entry.runtime_data)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 130)
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    _meter(hass, KITCHEN, state="0.0")
+    assert await hass.config_entries.async_setup(loaded_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    runtime = loaded_entry.runtime_data
+    await _pass(hass, freezer, 60)
+    assert _energy_record(runtime, REST)["held"] == {KITCHEN: 4.0}
+    await _pass(hass, freezer, 70)
+    assert not _energy_record(runtime, REST)["held"]
+    assert _number(hass, REST) == 2.0
+
+
+async def test_child_back_in_an_unknown_unit_is_let_go(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Nothing can be compared; the offset stays and the energy has no value."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    offset = _energy_record(runtime, REST)["offset"]
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 130)
+    _set(hass, KITCHEN, "3", "bananas")
+    await _pass(hass, freezer, 5)
+    record = _energy_record(runtime, REST)
+    assert not record["held"]
+    assert record["offset"] == offset
+    assert _number(hass, REST) is None
+    _meter(hass, KITCHEN, state="4.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 2.0
+
+
+def _total(hass: HomeAssistant, entity: str, state: str) -> None:
+    """Set a meter that may count down."""
+    hass.states.async_set(
+        entity,
+        state,
+        {
+            "device_class": "energy",
+            "state_class": "total",
+            "unit_of_measurement": "kWh",
+        },
+    )
+
+
+@pytest.mark.parametrize("outage", [30, 130])
+async def test_child_that_may_count_down_is_followed(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    outage: int,
+) -> None:
+    """A circuit with solar counted down meanwhile: it did not start again."""
+    runtime = loaded_entry.runtime_data
+    _total(hass, KITCHEN, "4.0")
+    await _written_main_rest(hass, runtime)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, outage)
+    _meter(hass, MAIN, state="11.0")
+    _total(hass, KITCHEN, "3.0")
+    await _pass(hass, freezer, 1)
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+    assert not _energy_record(runtime, REST)["held"]
+    # Nearly nothing left: this one did start again.
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, outage)
+    _total(hass, KITCHEN, "0.0")
+    await _pass(hass, freezer, 1)
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+
+
+async def test_much_older_statistics_say_nothing(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The child's stopped long ago at 500; the rest never counted that."""
+    await _written_main_rest(hass, loaded_entry.runtime_data)
+    old = dt_util.utcnow() - timedelta(days=30)
+
+    async def stale(
+        hass: HomeAssistant, entity_id: str, after: datetime | None = None
+    ) -> float | None:
+        return 500.0 if after is None or after < old else None
+
+    monkeypatch.setattr(untracked_meter, "_async_last_energy", stale)
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    assert await hass.config_entries.async_setup(loaded_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+    assert not _energy_record(loaded_entry.runtime_data, REST).get("resets")
+
+
+async def test_new_rest_compares_nothing_with_the_statistics(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its formula was just made from the live counts."""
+
+    async def never(hass: HomeAssistant, entity_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(untracked_meter, "_async_recorded_until", never)
+    last_energy[KITCHEN] = 500.0
+    await _written_main_rest(hass, loaded_entry.runtime_data)
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+
+
+async def test_child_gone_again_while_its_restart_is_written(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count before the restart is not taken off a second time."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 30)
+    _meter(hass, KITCHEN, state="0.0")
+    await _pass(hass, freezer, 1)
+    write = untracked_meter.async_update_template
+
+    async def slow(*args: Any, **kwargs: Any) -> None:
+        await write(*args, **kwargs)
+        _gone(hass, KITCHEN)
+        await _spin()
+
+    monkeypatch.setattr(untracked_meter, "async_update_template", slow)
+    await _pass(hass, freezer, 125)
+    monkeypatch.setattr(untracked_meter, "async_update_template", write)
+    await _pass(hass, freezer, 130)
+    _meter(hass, KITCHEN, state="0.0")
+    await _pass(hass, freezer, 1)
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) == 2.0
+
+
+async def test_new_child_that_reads_0_and_is_gone_again(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Missing at the create, its first real count still makes no step."""
+    runtime = loaded_entry.runtime_data
+    _gone(hass, KITCHEN)
+    await _written_main_rest(hass, runtime)
+    _meter(hass, KITCHEN, state="0.0")
+    await _pass(hass, freezer, 5)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 130)
+    _meter(hass, KITCHEN, state="34.0")
+    await _pass(hass, freezer, 5)
+    assert _number(hass, REST) == 2.0
+
+
+async def test_changing_kind_of_missing_does_not_restart_the_grace(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """`unknown` and `unavailable` in turn are one outage."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    for state in ("unavailable", "unknown", "unavailable"):
+        hass.states.async_set(KITCHEN, state, {})
+        await _pass(hass, freezer, 50)
+    assert _energy_record(runtime, REST)["held"] == {KITCHEN: 4.0}
+    assert _number(hass, REST) == 2.0
+
+
+async def test_failed_sync_is_tried_again(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A formula that could not be written once is written later."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    write = untracked_meter.async_update_template
+
+    async def fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(untracked_meter, "async_update_template", fail)
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 130)
+    assert _number(hass, REST) is None
+    monkeypatch.setattr(untracked_meter, "async_update_template", write)
+    await _pass(hass, freezer, 610)
+    assert _number(hass, REST) == 2.0
+    # And the watch goes on.
+    _meter(hass, KITCHEN, state="4.5")
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert not _energy_record(runtime, REST)["held"]
+
+
+async def test_child_missing_while_the_parent_is_waited_for(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The parent back is enough; the child gone meanwhile is held."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _written_main_rest(hass, runtime)
+    _gone(hass, MAIN)
+    _meter(hass, "sensor.garage_energy", state="3.0")
+    _garage_below_main(prefs)
+    await energy_access.async_write(
+        hass, {"device_consumption": prefs["device_consumption"]}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert _energy_record(runtime, REST)["pending"] is True
+    _gone(hass, KITCHEN)
+    await _pass(hass, freezer, 600)
+    _meter(hass, MAIN, state="12.0")
+    await hass.async_block_till_done(wait_background_tasks=True)
+    record = _energy_record(runtime, REST)
+    assert record["pending"] is False
+    assert record["held"] == {KITCHEN: 4.0}
+    assert _number(hass, REST) is not None
+
+
+async def test_waiting_for_an_unknown_child_tries_again(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Its first statistics end the wait, without a value of its own."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    _garage_below_main(prefs)
+    _gone(hass, "sensor.garage_energy")
+    await energy_access.async_write(
+        hass, {"device_consumption": prefs["device_consumption"]}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert _energy_record(runtime, REST)["pending"] is True
+    last_energy["sensor.garage_energy"] = 3.0
+    await _pass(hass, freezer, 610)
+    assert _energy_record(runtime, REST)["pending"] is False
+    assert _number(hass, REST) == 2.0
+
+
+async def test_unload_during_a_sync_leaves_no_watch(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """A sync that ends after the unload listens to nothing any more."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _written_main_rest(hass, runtime)
+    assert REST in runtime.rest_waits
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    await _sync(hass, runtime, prefs, delete=False)
+    assert runtime.rest_waits == {}
+    _garage_below_main(prefs)
+    _gone(hass, "sensor.garage_energy")
+    await _sync(hass, runtime, prefs, delete=False)
+    assert runtime.rest_waits == {}
+
+
+async def test_restart_keeps_holding_and_grants_the_grace_again(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Devices that are slow after a restart do not rewrite the helper at once."""
+    runtime = loaded_entry.runtime_data
+    await _written_main_rest(hass, runtime)
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    assert runtime.rest_waits == {}
+    _gone(hass, KITCHEN)
+    assert await hass.config_entries.async_setup(loaded_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    runtime = loaded_entry.runtime_data
+    assert not _energy_record(runtime, REST).get("held")
+    await _pass(hass, freezer, 130)
+    assert _energy_record(runtime, REST)["held"] == {KITCHEN: 4.0}
+    assert _number(hass, REST) == 2.0
+
+    # Back while Energy Flow Mapper is not running: the setup lets it go.
+    assert await hass.config_entries.async_unload(loaded_entry.entry_id)
+    _meter(hass, KITCHEN, state="4.5")
+    assert await hass.config_entries.async_setup(loaded_entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert not _energy_record(loaded_entry.runtime_data, REST)["held"]
+    assert _number(hass, REST) == 1.5
+
+
+async def test_power_helper_of_an_older_version_learns_gaps(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, powered: None
+) -> None:
+    """A power formula written by 0.14.0 is written again once."""
+    runtime = loaded_entry.runtime_data
+    prefs, _ = await _main_rest(hass, runtime)
+    helpers = runtime.helpers
+    power_id = helpers.rest_helpers(REST)["rest_power"]
+    await helpers.async_update_record(power_id, {"gaps": None})
+    await untracked_meter.async_update_template(hass, power_id, "{{ 7 }}")
+    await hass.async_block_till_done()
+    assert await _sync(hass, runtime, prefs) == []
+    assert _number(hass, REST_POWER) == 300.0
+    _gone(hass, "sensor.kitchen_power")
+    await hass.async_block_till_done()
+    assert _number(hass, REST_POWER) == 500.0
+
+
+async def test_create_rest_with_a_missing_child(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+) -> None:
+    """An unavailable plug does not block the create; it is held from the start."""
+    runtime = loaded_entry.runtime_data
+    _gone(hass, KITCHEN, "sensor.kitchen_power")
+    prefs = await energy_access.async_get_prefs(hass)
+    made = await untracked_meter.async_create_rest(
+        hass, runtime.helpers, prefs, MAIN, "Main rest", "Main rest power"
+    )
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == 0.0
+    assert _number(hass, str(made["stat_rate"])) == 500.0
+    record = _energy_record(runtime, REST)
+    assert record["held"] == {KITCHEN: 4.0}
+    assert record["held_new"] == [KITCHEN]
+    _add_rest(prefs, made)
+    await energy_access.async_write(
+        hass, {"device_consumption": prefs["device_consumption"]}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    # It went on counting, also before the rest was made: that is no rest.
+    _meter(hass, KITCHEN, state="34.0")
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert _number(hass, REST) == 0.0
+    record = _energy_record(runtime, REST)
+    assert not record["held"]
+    assert not record["held_new"]
+    _meter(hass, KITCHEN, state="35.0")
+    await hass.async_block_till_done()
+    assert _number(hass, REST) == -1.0
+
+
+@pytest.mark.parametrize(
+    ("missing", "names"),
+    [((MAIN,), "Main meter"), ((KITCHEN,), "Kitchen plug"), ((MAIN, KITCHEN), None)],
+)
+async def test_create_refusal_names_the_meters_without_a_value(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    powered: None,
+    last_energy: dict[str, float],
+    missing: tuple[str, ...],
+    names: str | None,
+) -> None:
+    """The user learns which meter to look at."""
+    last_energy.clear()
+    for entity, name in ((MAIN, "Main meter"), (KITCHEN, "Kitchen plug")):
+        if entity in missing:
+            hass.states.async_set(entity, "unavailable", {"friendly_name": name})
+    prefs = await energy_access.async_get_prefs(hass)
+    with pytest.raises(ServiceValidationError) as err:
+        await untracked_meter.async_create_rest(
+            hass, loaded_entry.runtime_data.helpers, prefs, MAIN, "x", "y"
+        )
+    assert err.value.translation_key == "rest_inputs_unavailable"
+    assert err.value.translation_placeholders == {
+        "meters": names or "Main meter, Kitchen plug"
+    }
+
+
+@pytest.mark.parametrize(("unit", "kwh"), [("kWh", 4.5), ("Wh", 0.0045), (None, None)])
+async def test_last_energy_reads_the_statistics_in_kwh(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    unit: str | None,
+    kwh: float | None,
+) -> None:
+    """The last state of the statistics, converted by the unit they are kept in."""
+    assert await untracked_meter._async_last_energy(hass, KITCHEN) is None
+
+    class Recorder:
+        async def async_add_executor_job(self, func: Any, *args: Any) -> Any:
+            return func(*args)
+
+    monkeypatch.setattr(untracked_meter, "get_instance", lambda hass: Recorder())
+    monkeypatch.setattr(
+        untracked_meter,
+        "get_metadata",
+        lambda hass, statistic_ids: {KITCHEN: (1, {"unit_of_measurement": unit})},
+    )
+    monkeypatch.setattr(
+        untracked_meter, "get_last_short_term_statistics", lambda *a, **k: {}
+    )
+    monkeypatch.setattr(
+        untracked_meter,
+        "get_last_statistics",
+        lambda *a, **k: {KITCHEN: [{"state": 4.5, "start": 0.0}]},
+    )
+    hass.config.components.add("recorder")
+    assert await untracked_meter._async_last_energy(hass, KITCHEN) == kwh
+    monkeypatch.setattr(untracked_meter, "get_metadata", lambda hass, statistic_ids: {})
+    assert await untracked_meter._async_last_energy(hass, KITCHEN) is None
+
+
+@pytest.mark.parametrize(
+    ("after", "kwh"),
+    [
+        (None, 4.5),
+        ("2026-12-23T09:59:00+00:00", 4.5),
+        ("2026-12-23T10:04:00+00:00", 4.5),
+        ("2026-12-23T10:05:00+00:00", None),
+    ],
+)
+async def test_last_energy_from_before_a_reset_says_nothing(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    after: str | None,
+    kwh: float | None,
+) -> None:
+    """The row of 10:00 to 10:05 may hold the count after a reset within it."""
+
+    class Recorder:
+        async def async_add_executor_job(self, func: Any, *args: Any) -> Any:
+            return func(*args)
+
+    start = dt_util.parse_datetime("2026-12-23T10:00:00+00:00")
+    assert start is not None
+    monkeypatch.setattr(untracked_meter, "get_instance", lambda hass: Recorder())
+    monkeypatch.setattr(
+        untracked_meter,
+        "get_metadata",
+        lambda hass, statistic_ids: {KITCHEN: (1, {"unit_of_measurement": "kWh"})},
+    )
+    monkeypatch.setattr(
+        untracked_meter,
+        "get_last_short_term_statistics",
+        lambda *a, **k: {KITCHEN: [{"state": 4.5, "start": start.timestamp()}]},
+    )
+    hass.config.components.add("recorder")
+    since = dt_util.parse_datetime(after) if after is not None else None
+    assert await untracked_meter._async_last_energy(hass, KITCHEN, since) == kwh
+    assert await untracked_meter._async_recorded_until(
+        hass, KITCHEN
+    ) == start + timedelta(minutes=5)

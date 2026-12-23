@@ -176,7 +176,7 @@
       "message": "Cet appareil a déjà un appareil de reste."
     },
     "rest_inputs_unavailable": {
-      "message": "Un compteur concerné n’a pas de valeur pour le moment, l’appareil de reste ne peut donc pas démarrer à 0. Réessaie lorsque tous les compteurs fournissent une valeur."
+      "message": "Aucune valeur de {meters}, ni maintenant ni auparavant : il manque un relevé pour calculer. Vérifie dans Home Assistant s’il est disponible, puis réessaie."
     },
     "rest_unknown": {
       "message": "Ce n’est pas un appareil de reste créé par Energy Flow Mapper dans les réglages d’énergie enregistrés."

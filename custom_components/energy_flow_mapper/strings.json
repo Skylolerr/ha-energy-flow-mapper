@@ -176,7 +176,7 @@
       "message": "This device already has a rest device."
     },
     "rest_inputs_unavailable": {
-      "message": "A meter involved has no value right now, so the rest device cannot start at 0. Try again when all meters report."
+      "message": "No value of {meters}, now or from before, so there is nothing to count from. Check in Home Assistant whether it is available, then try again."
     },
     "rest_unknown": {
       "message": "This is not a rest device made by Energy Flow Mapper that is in the saved energy settings."

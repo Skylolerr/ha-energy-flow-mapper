@@ -176,7 +176,7 @@
       "message": "Questo dispositivo ha già un dispositivo resto."
     },
     "rest_inputs_unavailable": {
-      "message": "Un contatore coinvolto non ha un valore al momento, quindi il dispositivo resto non può partire da 0. Riprova quando tutti i contatori riportano un valore."
+      "message": "Nessun valore di {meters}, né ora né in precedenza: manca una lettura da cui calcolare. Controlla in Home Assistant se è disponibile, poi riprova."
     },
     "rest_unknown": {
       "message": "Questo non è un dispositivo resto creato da Energy Flow Mapper presente nelle impostazioni energetiche salvate."

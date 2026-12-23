@@ -176,7 +176,7 @@
       "message": "Dieses Gerät hat bereits ein Restgerät."
     },
     "rest_inputs_unavailable": {
-      "message": "Ein beteiligter Zähler hat gerade keinen Wert, das Restgerät kann daher nicht bei 0 starten. Versuche es erneut, wenn alle Zähler Werte melden."
+      "message": "Kein Wert von {meters}, weder jetzt noch von früher, daher fehlt ein Zählerstand zum Rechnen. Prüfe in Home Assistant, ob er verfügbar ist, und versuche es dann erneut."
     },
     "rest_unknown": {
       "message": "Dies ist kein von Energy Flow Mapper erstelltes Restgerät in den gespeicherten Energieeinstellungen."

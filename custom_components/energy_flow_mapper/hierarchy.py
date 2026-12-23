@@ -1307,6 +1307,20 @@ def _rest_children(
     return None
 
 
+def rest_child_stats(prefs: Prefs, parent: str, rests: Collection[str]) -> set[str]:
+    """Return the meters of the devices a rest of `parent` is subtracted from.
+
+    Only these may miss for a while: without the parent's own meter (or a
+    source of Home, also if it is a device as well) nothing can be said about
+    what is left.
+    """
+    children = _rest_children(prefs.get(KEY_DEVICES) or [], parent, rests)
+    stats = {child[STAT] for child in children or []}
+    if parent == HOME:
+        stats -= {stat for stat, _ in _home_terms(prefs.get(KEY_SOURCES) or [])}
+    return stats
+
+
 def rest_inputs(
     prefs: Prefs,
     parent: str,
