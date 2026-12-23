@@ -85,7 +85,7 @@ count nothing twice.
 - **Coverage** – Home shows how much of the house the devices cover, for example
   *72% covered by devices*. Switch it off with *Coverage* above the diagram.
 - **Mark helpers** (off by default) – *Mark helpers* above the diagram puts a small
-  mark at the top left of every meter that is a helper (∫ integral, Σ group, { } template,
+  mark at the top right of every meter that is a helper (∫ integral, Σ group, { } template,
   utility meter, other helpers) or an external statistic (a cloud). A device's own sensor
   gets no mark. The details always name the type.
 - **Home Assistant's own checks** – what the energy settings of Home Assistant report
@@ -381,10 +381,19 @@ dashboard.
 
 **It follows your settings.** Add, move or remove devices – in the panel, on Home
 Assistant's energy page, by a restore or an import – and the formula follows without a
-jump in the energy. While a meter it uses has no value, it has none either. It can be
-below 0 when the devices below count more than the parent. A rest device (marked in the
-diagram) moves only with its parent, takes no child devices, and cannot be a member of a
-sum meter or a group; its parent no longer shows a separate untracked block.
+jump in the energy. It can be below 0 when the devices below count more than the parent. A
+rest device (marked in the diagram) moves only with its parent, takes no child devices, and
+cannot be a member of a sum meter or a group; its parent no longer shows a separate
+untracked block.
+
+**Devices that are unavailable for a while** (unplugged, out of reach) do not stop it. In
+the power they count as 0, so what they use is untracked meanwhile, and the diagram says
+"without …". In the energy they stay at their last count after two minutes (until then the
+energy has no value). When they are back, their live count is used again: what they counted
+meanwhile is taken off, and a meter that started again at 0 makes no jump (that takes two
+minutes to tell). What a device used while it was missing is not taken off if it was
+missing already when you created the untracked device or put it below its parent. Only the
+meter of the device itself (for Home: its sources) is needed all the time.
 
 **Remove it.** ⋮ on the device → *Remove*, then *Save*: its helpers are deleted. When its
 parent leaves the settings or has no other device below it any more, the panel removes it

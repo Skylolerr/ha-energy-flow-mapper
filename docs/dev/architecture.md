@@ -141,8 +141,8 @@ recorded, the others still go.
 A rest device is an electricity device whose meter is our template helper: the parent's
 meter minus its other children (for Home: the home consumption minus the top-level
 devices). Records in the records file: `{kind: "rest_energy", stat, entity_id, offset,
-inputs, pending, saved, created, removed_power, …}` and `{kind: "rest_power", stat,
-entity_id, inputs, saved, created, …}`, `stat` being the energy entity of the rest device.
+inputs, held, pending, saved, created, removed_power, …}` and `{kind: "rest_power", stat,
+entity_id, inputs, gaps, saved, created, …}`, `stat` being the energy entity of the rest device.
 `saved` marks a helper a saved setting used (as the device, as its `stat_rate`), `created`
 (UTC, ISO) when it was made, `removed_power` (`{name, entity_id}`) the power helper a write
 deleted. All optional fields, no store version change. Which parent it belongs to is never
@@ -159,6 +159,26 @@ now (`CreatedHelpers.async_refresh_rests`, by config entry): HA does not follow 
   (`hierarchy.counting_rests`). A rest it sees in the settings gets `saved: true` in its
   energy record (an older record without it counts as saved while a backup names it).
   Remembered ones in `removed_rests` that no setting and no backup names are dropped.
+- **Children without a value** (`hierarchy.rest_child_stats`; never the parent's meter or a
+  source of Home). Power: they count as 0 in the template (`gaps: true`; a power record
+  without it is from 0.14.0 and is written again once). Energy: `_async_bridge_gaps`
+  writes the last count into the formula (`held: {stat: kWh}`) after `GAP_GRACE` and takes
+  it out as soon as the child is back. While held, the template reads `max(live, held)`
+  once there is a number. The last count is the one seen right before the gap
+  (`runtime.rest_gaps`, in memory), else the last recorded one; at the first sync after a
+  start every child is compared with it (not with one much older than the rest's own
+  statistics). A child that seems to have started again (`_restarted`: below its last count,
+  a `total` only with nearly nothing left, as it may count down; also after a gap too short
+  to be held) is held for `GAP_GRACE` more: some integrations report 0 for a moment. Only
+  then it counts as started again: the offset takes up the difference, and
+  `resets` ({stat: time}) keeps older statistics from being used for it again. One the
+  formula never counted live (`held_new`: missing at the create, or new or switched off at
+  a rebase) makes no step when it is back. `_async_counts` works all this out once, for
+  both ways to write the formula (`_async_bridge_gaps`: same terms; `_async_rebase`: new
+  terms or helper switched off). `_ChildWatch` (in `runtime.rest_waits`) starts these
+  syncs and listens until the next watch takes over. A last count nobody knows is looked
+  up again after `RETRY`, and so is a rest whose sync failed (`runtime.rest_retries`). A
+  new formula and a create hold missing children at once.
 - **With `delete`** (save, restore, import, `retry_rest_sync`; inside the write lock) a
   rest gone from the settings has its helpers deleted and is remembered in
   `removed_rests` only if this write removed it (it is in `before`, the settings the
@@ -280,7 +300,7 @@ All are `{DOMAIN}/<command>`, admin only (`@require_admin`) except `card`. Schem
 
 | Command | Takes | Returns |
 |---|---|---|
-| `get` | – | Settings with metadata (see `websocket_get`), `hints`, `dismissed_hints`, `inputs`, `solar_holds`, `solar_places`, `solar_counted`, `rest` (per rest device its parent, power, `power_unused` and problem; `removed_outside`, `unsaved`) |
+| `get` | – | Settings with metadata (see `websocket_get`), `hints`, `dismissed_hints`, `inputs`, `solar_holds`, `solar_places`, `solar_counted`, `rest` (per rest device its parent, power, `power_unused` and problem; `removed_outside`, `unsaved`), `used` (there are backups) |
 | `validate`, `save` | `base_hash`, `changes` | Issues; `save` writes (backup first), then syncs the rest helpers (`rest_failed`, also from `restore` and `import`) |
 | `backups`, `restore` | `backup_id`, `base_hash` | |
 | `export`, `import_check`, `import` | `backup_id?`; `base_hash`, `document` | |
@@ -393,6 +413,7 @@ touches `panel/`.
 | File | Job |
 |---|---|
 | `draft.ts` | Pure draft logic, **mirrors `hierarchy.py`** (untracked, coverage, display names, ambiguous devices, counted twice, remove/lift, `set_rate` / `set_source_rate`), plus `replaceChanges` |
+| `news.ts` | The "New in …" line shown once after an update |
 | `rest.ts` | Which devices are rest devices, why one cannot be made, what a save removes by itself; the rules are in `draft.ts` |
 | `groups.ts` | Mirrors `groups.py` |
 | `layout.ts` | Automatic diagram layout |
@@ -475,6 +496,7 @@ Stored in `localStorage` (per browser, not per user):
 - `energy_flow_mapper.coverage` – coverage shown at Home
 - `energy_flow_mapper.orientation` – horizontal or vertical diagram
 - `energy_flow_mapper.draft` – the kept draft of unsaved changes
+- `energy_flow_mapper.news` – the version whose "New in …" line is closed (`news.ts`)
 
 ## Translations
 

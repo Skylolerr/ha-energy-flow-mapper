@@ -17,8 +17,10 @@ Releases are made only when the maintainer asks for one.
    `[Unreleased]`.
 2. Bump the version in `manifest.json`, `panel/package.json` and `panel/package-lock.json`
    (`npm version X.Y.Z --no-git-tag-version` in `panel/`).
-3. Rebuild the bundles if anything in `panel/` changed, run all tests, commit, push.
-4. Wait until **Validate** and **Tests** are green for that commit.
+3. Only if the version has something worth a line in the panel: set `NEWS_VERSION` in
+   `panel/src/news.ts` and `news_text` in all languages (one short sentence).
+4. Rebuild the bundles if anything in `panel/` changed, run all tests, commit, push.
+5. Wait until **Validate** and **Tests** are green for that commit.
 
 ## Publishing
 

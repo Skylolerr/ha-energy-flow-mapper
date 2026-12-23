@@ -11,6 +11,24 @@ and Home Assistant show when they offer the update.
 
 ## [Unreleased]
 
+### ✨ Added
+
+- **What is new, in one line:** after an update with something worth knowing, the panel shows
+  one short line with a link to the release notes. Close it and it is gone; a new
+  installation shows none.
+
+### 🐛 Fixed
+
+- **Untracked consumption as a device copes with unavailable devices.** A child device
+  without a value (unplugged, out of reach) stopped the whole device and prevented creating
+  one. Now its power counts as 0 and its energy stays at the last known count until it is
+  back, without a jump – also when its meter starts again at 0, for example after a power
+  cut. The diagram and the card say "without …" meanwhile, as they do for the *Untracked
+  consumption* block.
+- When a meter that is really needed has no value, the message names it.
+- The mark of helpers and of untracked devices is at the top right of a block now, so it no
+  longer covers a name on two lines (panel, card and saved image).
+
 ## [0.14.0] - 2026-12-22
 
 > **Highlight:** untracked consumption as a device – the part of a circuit or of your home
