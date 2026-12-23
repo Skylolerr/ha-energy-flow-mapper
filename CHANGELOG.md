@@ -11,6 +11,11 @@ and Home Assistant show when they offer the update.
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-23
+
+> **Highlight:** untracked consumption as a device keeps counting while one of its devices is
+> unavailable, and goes on without a jump when it is back.
+
 ### ✨ Added
 
 - **What is new, in one line:** after an update with something worth knowing, the panel shows
@@ -28,6 +33,8 @@ and Home Assistant show when they offer the update.
 - When a meter that is really needed has no value, the message names it.
 - The mark of helpers and of untracked devices is at the top right of a block now, so it no
   longer covers a name on two lines (panel, card and saved image).
+
+*Tested with Home Assistant 2026.10.4 and 2026.12.2 · minimum 2026.10.0*
 
 ## [0.14.0] - 2026-12-22
 
