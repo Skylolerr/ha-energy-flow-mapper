@@ -412,8 +412,8 @@ The sensors are ordinary template helpers under Settings → Helpers. They keep 
 without Energy Flow Mapper, but then nothing updates their formulas any more.
 
 > [!NOTE]
-> A meter below that is replaced or reset (other than a daily reset) makes the untracked
-> consumption jump once by that amount.
+> A meter below that is reset without being unavailable first, or replaced by one with a
+> higher count, makes the untracked consumption jump once by that amount.
 
 ## Solar in a circuit or sub panel
 
