@@ -46,6 +46,7 @@ import {
   newGroupId,
 } from "./groups";
 import { icon, restIcon, typeIcon, typePath } from "./icons";
+import { NEWS_KEY, NEWS_URL, NEWS_VERSION, showNews } from "./news";
 import {
   REST_REASON_KEYS,
   type RestAuto,
@@ -482,6 +483,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     _coverage: { state: true },
     _typeMarks: { state: true },
     _freeCollapsed: { state: true },
+    _news: { state: true },
     _ignored: { state: true },
     _dismissed: { state: true },
     _places: { state: true },
@@ -538,6 +540,8 @@ export class EnergyFlowMapperPanel extends LitElement {
   declare _coverage: boolean;
   declare _typeMarks: boolean;
   declare _freeCollapsed: boolean;
+  /** Whether the line about the update is shown; null until the settings are loaded. */
+  declare _news: boolean | null;
   /** Suggestions an admin ignored, stored in Home Assistant. */
   declare _ignored: ChildPair[];
   /** Hints an admin dismissed for good, stored in Home Assistant. */
@@ -608,6 +612,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     this._coverage = stored(COVERAGE_KEY) !== "off";
     this._typeMarks = stored(TYPE_MARKS_KEY) === "on";
     this._freeCollapsed = stored(FREE_COLLAPSED_KEY) === "on";
+    this._news = null;
     this._ignored = [];
     this._dismissed = [];
     this._restFailed = [];
@@ -724,6 +729,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       this._ignored = this._snapshot.ignored_suggestions ?? [];
       this._dismissed = this._snapshot.dismissed_hints ?? [];
       this._places = this._snapshot.solar_places ?? {};
+      this._checkNews(this._snapshot.used === true);
       this._collapseGroups(this._snapshot);
       this._restoreDraft(this._snapshot.hash);
       // A draft kept over a reload (conflict) now belongs to the new settings.
@@ -1126,6 +1132,19 @@ export class EnergyFlowMapperPanel extends LitElement {
       missing.map((stat) => this._name(stat, devices)),
       (key, placeholders) => this._t(key, placeholders),
     );
+  }
+
+  /** «without TV» for a rest device with a value: the devices beside it that count as 0 now. */
+  private _restMissing(
+    stat: string,
+    value: number | null,
+    devices: Device[],
+  ): { text: string; title: string } | null {
+    const device = devices.find((d) => d.stat_consumption === stat);
+    if (value === null || !device || !this._isRest(stat)) {
+      return null;
+    }
+    return this._missingText(this._missingFor(restParent(device), devices), devices);
   }
 
   private _info(stat: string): StatInfo | undefined {
@@ -3046,6 +3065,7 @@ export class EnergyFlowMapperPanel extends LitElement {
           </button>`,
         )}
       </div>
+      ${this._news ? this._renderNews() : nothing}
       <div
         class="content ${this.narrow ? "narrow" : ""} ${!this.narrow && this._freeCollapsed ? "free-collapsed" : ""} ${this._changes.length || this._multi.size || this._selectMode ? "above-footer" : ""}"
       >
@@ -3060,6 +3080,32 @@ export class EnergyFlowMapperPanel extends LitElement {
         ${this.narrow ? nothing : html`<aside class="column details">${this._renderDetails()}</aside>`}
       </div>
     `;
+  }
+
+  /** Decide once per opened panel; a fresh installation has nothing new, also not later. */
+  private _checkNews(used: boolean): void {
+    if (this._news !== null) {
+      return;
+    }
+    this._news = showNews(stored(NEWS_KEY), used);
+    if (!used) {
+      store(NEWS_KEY, NEWS_VERSION);
+    }
+  }
+
+  /** One line after an update: what is new, once in this browser. */
+  private _renderNews(): TemplateResult {
+    const done = () => {
+      store(NEWS_KEY, NEWS_VERSION);
+      this._news = false;
+    };
+    return html`<p class="news" role="note">
+      <span
+        ><strong>${this._t("news_title", { version: NEWS_VERSION })}</strong> ${this._t("news_text")}
+        <a href=${NEWS_URL} target="_blank" rel="noreferrer" @click=${done}>${this._t("news_details")}</a></span
+      >
+      <button class="icon" aria-label=${this._t("close")} title=${this._t("close")} @click=${done}>✕</button>
+    </p>`;
   }
 
   // --- diagram --------------------------------------------------------------
@@ -3233,7 +3279,9 @@ export class EnergyFlowMapperPanel extends LitElement {
         block,
         title: this._name(stat, devices),
         sub: value === null ? null : this._formatValue(value, stat),
-        area: this._info(stat)?.area_name ?? null,
+        area:
+          [this._restMissing(stat, value, devices)?.text, this._info(stat)?.area_name].filter(Boolean).join(" · ") ||
+          null,
         color: this._cssColor("var(--primary-color, #03a9f4)"),
         warn,
         info,
@@ -4114,7 +4162,8 @@ export class EnergyFlowMapperPanel extends LitElement {
     const device = devices.find((d) => d.stat_consumption === stat);
     const value = device ? (this._values([device]).get(stat) ?? null) : null;
     const info = this._info(stat);
-    const sub = [value === null ? null : this._formatValue(value, stat), info?.area_name]
+    const missing = this._restMissing(stat, value, devices);
+    const sub = [value === null ? null : this._formatValue(value, stat), missing?.text, info?.area_name]
       .filter(Boolean)
       .join(" · ");
     const collapsed = this._collapsed.has(stat);
@@ -4164,7 +4213,7 @@ export class EnergyFlowMapperPanel extends LitElement {
         : nothing}
       <div class="block-text">
         <span class="node-name" title=${name}>${name}</span>
-        ${sub ? html`<span class="sub">${sub}</span>` : nothing}
+        ${sub ? html`<span class="sub" title=${missing?.title ?? nothing}>${sub}</span>` : nothing}
       </div>
       ${warned || node.problem
         ? html`<span class="badge" title=${this._badgeTitle(stat, issues)}>!</span>`
@@ -5382,6 +5431,11 @@ export class EnergyFlowMapperPanel extends LitElement {
     const inputs = restCheck(prefs, dialog.parent, rests, info, daily);
     const checking = all.some((stat) => !(stat in check.evidence) && !check.failed.includes(stat));
     const failed = all.some((stat) => check.failed.includes(stat));
+    // An unavailable child does not stop the create: it counts again once it is back.
+    const missing = children.filter((stat) => {
+      const state = this.hass?.states[stat]?.state;
+      return state !== undefined && (state.trim() === "" || !Number.isFinite(Number(state)));
+    });
     const name = this._renameValue.trim();
     const home = dialog.parent === HOME_ID;
     const parentName = this._restParentName(dialog.parent);
@@ -5424,6 +5478,11 @@ export class EnergyFlowMapperPanel extends LitElement {
           </div>`}
       ${failed && reason === null
         ? html`<p class="hint warning rest-unchecked">${this._t("rest_check_unknown")}</p>`
+        : nothing}
+      ${missing.length && reason === null
+        ? html`<p class="hint rest-missing">
+            ${this._t("rest_missing_now", { names: missing.map((stat) => this._name(stat)).join(", ") })}
+          </p>`
         : nothing}
       ${dialog.error ? html`<p class="warning rest-error">${dialog.error}</p>` : nothing}
       ${why ? html`<p class="hint rest-why">${why}</p>` : nothing}
@@ -6369,6 +6428,24 @@ export class EnergyFlowMapperPanel extends LitElement {
       gap: 4px;
       padding: 12px 16px 0;
     }
+    .news {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 12px 16px 0;
+      padding: 6px 4px 6px 12px;
+      border-left: 3px solid var(--info-color, #039be5);
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--info-color, #039be5) 10%, transparent);
+      font-size: 14px;
+    }
+    .news span {
+      flex: 1;
+    }
+    .news a {
+      color: var(--primary-color);
+      white-space: nowrap;
+    }
     .tabs button {
       border: none;
       border-bottom: 2px solid transparent;
@@ -6769,10 +6846,11 @@ export class EnergyFlowMapperPanel extends LitElement {
     .orientation button:last-child {
       border-radius: 0 8px 8px 0;
     }
+    /* Top right, above the menu button: the name never runs under it. */
     .block .type-mark {
       position: absolute;
       top: 4px;
-      left: 6px;
+      right: 8px;
       line-height: 0;
       color: var(--secondary-text-color);
     }

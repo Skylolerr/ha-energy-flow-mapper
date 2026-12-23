@@ -356,6 +356,8 @@ export interface Snapshot {
   solar_places?: Record<string, string>;
   /** The solar sources each meter (as `inputs`) counts; only meters that count one. */
   solar_counted?: Record<string, string[]>;
+  /** Energy Flow Mapper has written the settings before (it has backups): no fresh installation. */
+  used?: boolean;
 }
 
 /** Device changes name their list; without `kind` they change electricity. */

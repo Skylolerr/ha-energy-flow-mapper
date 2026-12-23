@@ -602,6 +602,34 @@ describe("card", () => {
     expect(block(marked, "sensor.server_untracked")!.querySelectorAll(".type-mark")).toHaveLength(1);
   });
 
+  it("a rest device names the devices without a value beside it", async () => {
+    const homeRest = {
+      stat: "sensor.home_untracked",
+      name: "Home untracked",
+      parent: null,
+      stat_rate: "sensor.home_untracked_power",
+      area: null,
+      stat_type: "template" as const,
+    };
+    const meter = { type: "home", role: "home" as const, stat: "sensor.main", name: "Main", stat_rate: "sensor.main_power" };
+    const mock = mockHass(() =>
+      data({
+        devices: [...data().devices, homeRest],
+        sources: [...data().sources, meter],
+        rest_of: { "sensor.home_untracked": "home" },
+      }),
+    );
+    const watts = (id: string, state: string) => {
+      mock.hass.states[id] = { entity_id: id, state, attributes: { unit_of_measurement: "W" } };
+    };
+    watts("sensor.main_power", "80");
+    watts("sensor.home_untracked_power", "30");
+    // Server 50 W and TV without power, as for the untracked block.
+    const sub = block(await view({ period: "now" }, mock), "sensor.home_untracked")!.querySelector(".sub")!;
+    expect(sub.textContent).toBe("30 W · without TV");
+    expect(sub.getAttribute("title")).toBe("No value: TV");
+  });
+
   it("loads again when it comes back, and stops watching its size when it leaves", async () => {
     const disconnect = vi.fn();
     const original = globalThis.ResizeObserver;

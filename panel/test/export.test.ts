@@ -134,10 +134,12 @@ describe("lines and markers in the picture", () => {
     expect(svg).toContain(">65% covered by devices</text>");
   });
 
-  it("draws the mark of a helper at the top left of its block", () => {
-    const device = { ...blocks()[2], mark: "M1 2L3 4" };
-    const svg = diagramSvg(LAYOUT, [device], [], options);
-    expect(svg).toContain('<path d="M1 2L3 4" transform="translate(606 28) scale(0.5833)"');
+  it("draws the mark of a helper at the top right, left of a warning and a hint", () => {
+    const at = (extra: Partial<ExportBlock>) =>
+      diagramSvg(LAYOUT, [{ ...blocks()[2], mark: "M1 2L3 4", ...extra }], [], options);
+    expect(at({ warn: false })).toContain('<path d="M1 2L3 4" transform="translate(798 31) scale(0.5833)"');
+    expect(at({ warn: true })).toContain("translate(778 31)");
+    expect(at({ warn: true, info: true })).toContain("translate(758 31)");
     expect(diagramSvg(LAYOUT, [blocks()[2]], [], options)).not.toContain("scale(0.5833)");
   });
 

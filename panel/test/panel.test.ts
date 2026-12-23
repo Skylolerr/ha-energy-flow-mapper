@@ -12,6 +12,8 @@ import {
   TOUCH_DRAG_LIFT,
   TOUCH_DRAG_SCALE,
 } from "../src/energy-flow-mapper-panel";
+import { localize } from "../src/localize";
+import { NEWS_KEY, NEWS_VERSION, showNews } from "../src/news";
 import { README_ANCHORS } from "../src/hints";
 import { type SumContext, sumRates } from "../src/sum";
 import type {
@@ -7494,6 +7496,37 @@ describe("rest devices", () => {
     expect(dialogText(el)).not.toContain("Track as a device");
   });
 
+  it("a rest device names the devices without a value beside it", async () => {
+    const mock = savedRest("sensor.server_untracked_power");
+    mock.hass.states["sensor.server_untracked_power"] = entity("sensor.server_untracked_power", "40");
+    const el = await mount(mock);
+    const sub = () => node(el, REST).querySelector(".sub")!;
+    expect(sub().textContent).toContain("40 W");
+    expect(sub().textContent).not.toContain("without");
+    mock.hass.states["sensor.sonos_power"] = entity("sensor.sonos_power", "unavailable");
+    el.hass = { ...mock.hass, states: { ...mock.hass.states } };
+    await settle(el);
+    expect(sub().textContent).toContain("40 W · without Sonos amp");
+    expect(sub().getAttribute("title")).toBe("No value: Sonos amp");
+    // Another device's block names nobody.
+    expect(node(el, "sensor.server").querySelector(".sub")!.textContent).not.toContain("without");
+  });
+
+  it("the create dialog names children without a value and still creates", async () => {
+    const mock = mockHass();
+    mock.hass.states["sensor.sonos"] = entity("sensor.sonos", "unavailable");
+    const el = await mount(mock);
+    el._dialog = { kind: "rest", parent: "sensor.server" };
+    el._renameValue = "Rest";
+    await settle(el);
+    expect(dialogEl(el).querySelector(".rest-missing")!.textContent).toContain("No value right now: Sonos amp.");
+    expect(dialogButton(el, "Create").disabled).toBe(false);
+    mock.hass.states["sensor.sonos"] = entity("sensor.sonos", "4.2");
+    el.hass = { ...mock.hass, states: { ...mock.hass.states } };
+    await settle(el);
+    expect(dialogEl(el).querySelector(".rest-missing")).toBeNull();
+  });
+
   it("creates a rest device into the draft", async () => {
     const mock = mockHass();
     mock.responses["energy_flow_mapper/create_rest_device"] = () => {
@@ -7659,6 +7692,7 @@ describe("rest devices", () => {
     const refused = mockHass();
     refused.responses["energy_flow_mapper/create_rest_device"] = {
       translation_key: "rest_inputs_unavailable",
+      translation_placeholders: { meters: "Server & co" },
       message: "no value",
     };
     // A new panel, without the draft the last one kept.
@@ -7671,7 +7705,7 @@ describe("rest devices", () => {
     dialogButton(el3, "Create").click();
     await settle(el3);
     expect(el3._dialog).toMatchObject({ kind: "rest", parent: "sensor.server" });
-    expect(dialogText(el3)).toContain("A meter involved has no value right now");
+    expect(dialogText(el3)).toContain("No value of Server & co, now or from before");
     expect(el3._changes).toEqual([]);
   });
 
@@ -8016,7 +8050,7 @@ describe("rest devices", () => {
     expect(node(el, REST).querySelector(".hint-mark")).not.toBeNull();
     node(el, REST).click();
     await settle(el);
-    expect(text(el)).toContain("“Server untracked” waits for a value of every meter it uses before it counts again.");
+    expect(text(el)).toContain("“Server untracked” waits for a value of a meter it cannot do without before it counts again.");
     // Every problem has its text.
     for (const [problem, words] of [
       ["not_counting", "Server & co already has another device for its untracked consumption"],
@@ -8188,5 +8222,58 @@ describe("rest devices", () => {
     });
     expect(text(el)).toContain("The power helper of “Server untracked” is deleted.");
     expect(unused()).toEqual([]);
+  });
+});
+
+describe("the line about an update", () => {
+  const line = (el: EnergyFlowMapperPanel) => root(el).querySelector<HTMLElement>(".news");
+  async function open(used: boolean | undefined, language = "en"): Promise<EnergyFlowMapperPanel> {
+    const mock = mockHass(language);
+    (mock.responses["energy_flow_mapper/get"] as Snapshot).used = used;
+    return mount(mock);
+  }
+
+  it("tells what is new until it is closed, once in this browser", async () => {
+    const el = await open(true);
+    expect(line(el)!.textContent).toContain(`New in ${NEWS_VERSION}:`);
+    line(el)!.querySelector("button")!.click();
+    await settle(el);
+    expect(line(el)).toBeNull();
+    expect(localStorage.getItem(NEWS_KEY)).toBe(NEWS_VERSION);
+    el.remove();
+    expect(line(await open(true))).toBeNull();
+  });
+
+  it("is done with once the release notes were opened", async () => {
+    const el = await open(true, "de");
+    const link = line(el)!.querySelector("a")!;
+    expect(link.href).toBe(`https://github.com/Skylolerr/ha-energy-flow-mapper/releases/tag/v${NEWS_VERSION}`);
+    expect(link.rel).toBe("noreferrer");
+    link.addEventListener("click", (ev) => ev.preventDefault());
+    link.click();
+    await settle(el);
+    expect(line(el)).toBeNull();
+    expect(localStorage.getItem(NEWS_KEY)).toBe(NEWS_VERSION);
+  });
+
+  it("is not for a fresh installation, also not after its first save", async () => {
+    const el = await open(false);
+    expect(line(el)).toBeNull();
+    el.remove();
+    expect(line(await open(true))).toBeNull();
+  });
+
+  it("shows again for a later version", () => {
+    expect(showNews(null, true)).toBe(true);
+    expect(showNews("0.0.1", true)).toBe(true);
+    expect(showNews(NEWS_VERSION, true)).toBe(false);
+    expect(showNews(null, false)).toBe(false);
+  });
+
+  it("stays short in every language", () => {
+    for (const language of ["en", "de", "fr", "it"]) {
+      const text = localize({ locale: { language } } as HomeAssistant, "news_text");
+      expect(text.length, `${language}: ${text}`).toBeLessThanOrEqual(80);
+    }
   });
 });

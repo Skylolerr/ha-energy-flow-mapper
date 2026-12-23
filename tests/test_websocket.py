@@ -4050,8 +4050,11 @@ async def test_get_reports_rest_status(
     """`get` tells the panel what each recorded rest device is doing."""
     response = await send(hass_ws_client, hass, type=f"{DOMAIN}/get")
     assert response["result"]["rest"] == {"removed_outside": [], "unsaved": []}
+    # Nothing written yet: a fresh installation, to which nothing is new.
+    assert response["result"]["used"] is False
     await _saved_rest(hass, hass_ws_client)
     response = await send(hass_ws_client, hass, type=f"{DOMAIN}/get")
+    assert response["result"]["used"] is True
     assert response["result"]["rest"] == {
         REST: {"parent": MAIN, "power": None, "power_unused": False, "problem": None},
         "removed_outside": [],

@@ -566,6 +566,7 @@ async def websocket_get(
                 if (solars := counted_solars(hass, prefs, holds, meter))
             },
             "rest": rest_status(runtime, prefs),
+            "used": bool(runtime.backups.entries()),
         },
     )
 

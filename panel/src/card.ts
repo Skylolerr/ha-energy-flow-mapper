@@ -681,7 +681,7 @@ export class EnergyFlowMapperCardView extends LitElement {
         return this._renderGroup(block, style, node ? groupValue(node, values) : null, groups);
       }
       default:
-        return this._renderDevice(block, style);
+        return this._renderDevice(block, style, missing);
     }
   }
 
@@ -751,11 +751,20 @@ export class EnergyFlowMapperCardView extends LitElement {
     return buildTree(devices).map((node) => values.get(node.stat) ?? null);
   }
 
-  private _renderDevice(block: Block, style: string): TemplateResult {
+  private _renderDevice(block: Block, style: string, missing: Map<string, string[]>): TemplateResult {
     const stat = block.stat!;
     const device = this._data?.devices.find((d) => d.stat === stat);
     const value = this._values(this._devices().filter((d) => d.stat_consumption === stat)).get(stat) ?? null;
-    const sub = [value === null ? null : this._format(value, stat), device?.area].filter(Boolean).join(" · ");
+    // «without …» for a rest device: the devices beside it that count as 0 now.
+    const parent = this._data?.rest_of?.[stat];
+    const names =
+      value === null || parent === undefined
+        ? []
+        : (missing.get(parent === "home" ? HOME_ID : parent) ?? []).map((child) => this._deviceName(child));
+    const hint = missingHint(names, (key, placeholders) => this._t(key, placeholders));
+    const sub = [value === null ? null : this._format(value, stat), hint?.text, device?.area]
+      .filter(Boolean)
+      .join(" · ");
     const issues = (this._data?.issues ?? []).filter((i) => i.stat === stat);
     const titles = [
       ...(issues.length ? [this._t("issue_children_exceed_parent")] : []),
@@ -778,7 +787,7 @@ export class EnergyFlowMapperCardView extends LitElement {
     >
       <div class="block-text">
         <span class="node-name" title=${device?.name ?? stat}>${device?.name ?? stat}</span>
-        ${sub ? html`<span class="sub">${sub}</span>` : nothing}
+        ${sub ? html`<span class="sub" title=${hint?.title ?? nothing}>${sub}</span>` : nothing}
       </div>
       ${titles.length ? html`<span class="badge" title=${titles.join("\n")}>!</span>` : nothing}
       ${this._renderTypeMark(stat, device)}
@@ -973,10 +982,11 @@ export class EnergyFlowMapperCardView extends LitElement {
       font-weight: 400;
       color: var(--efm-secondary-text-color, var(--secondary-text-color));
     }
+    /* Top right, in the row: the name never runs under it. */
     .block .type-mark {
-      position: absolute;
-      top: 4px;
-      left: 6px;
+      flex: none;
+      align-self: flex-start;
+      margin: -1px -4px 0 0;
       line-height: 0;
       color: var(--efm-secondary-text-color, var(--secondary-text-color));
     }
