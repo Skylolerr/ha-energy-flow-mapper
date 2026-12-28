@@ -974,6 +974,11 @@ bug report or a translation helps just as much.
 
 More of my Home Assistant projects: [skylolerr.com](https://skylolerr.com)
 
+## How it is made
+
+Energy Flow Mapper is developed with the help of an AI assistant (Claude Code). I decide
+what gets built, and every change has to pass the automated tests.
+
 ## License
 
 MIT © Skylolerr – see [LICENSE](LICENSE). Changes are listed in the
