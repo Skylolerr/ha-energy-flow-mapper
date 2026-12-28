@@ -1257,6 +1257,8 @@ async def test_create_rest_refused_for_any_daily_input(
             hass, runtime.helpers, prefs, parent, "Rest", "Rest power"
         )
     assert err.value.translation_key == "rest_daily"
+    # The refusal names the meter, so it can be replaced.
+    assert err.value.translation_placeholders == {"meters": daily}
     assert runtime.helpers.entries() == []
 
 

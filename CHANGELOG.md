@@ -11,6 +11,12 @@ and Home Assistant show when they offer the update.
 
 ## [Unreleased]
 
+### 🐛 Fixed
+
+- **Untracked consumption as a device names the meter that is in the way.** When it is not
+  offered because a meter resets its counter every day, the message now says which meter it
+  is and what to use instead. Before, it only listed where to look.
+
 ## [0.14.1] - 2026-12-23
 
 > **Highlight:** untracked consumption as a device keeps counting while one of its devices is

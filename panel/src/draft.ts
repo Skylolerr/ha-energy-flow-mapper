@@ -1114,6 +1114,8 @@ export interface RestInputs {
   power: Term[] | null;
   energyReason: string | null;
   powerReason: string | null;
+  /** The meters behind the reason `daily`, in formula order. */
+  daily?: string[];
 }
 
 type RestPrefs = Pick<Prefs, "energy_sources" | "device_consumption">;
@@ -1210,8 +1212,9 @@ export function restInputs(
   if (energy.some(([stat]) => external.includes(stat))) {
     return failed("external");
   }
-  if (energy.some(([stat]) => daily.includes(stat))) {
-    return failed("daily");
+  const resetting = energy.map(([stat]) => stat).filter((stat) => daily.includes(stat));
+  if (resetting.length > 0) {
+    return { ...failed("daily"), daily: resetting };
   }
 
   const power: Term[] = [];

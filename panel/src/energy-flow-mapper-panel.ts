@@ -1380,7 +1380,21 @@ export class EnergyFlowMapperPanel extends LitElement {
       sensorName: (entityId) => this._sensorName(entityId),
       solarName: (stat) => this._solarName(stat),
       isSolarMeter: (stat) => this._isSolarMeter(stat),
+      dailyMeters: (parent) =>
+        this._meterNames(
+          restCheck(this._restPrefs(), parent, [...this._rests()], (stat) => this._info(stat)).daily ?? [],
+        ),
     });
+  }
+
+  /** Meters to look up in Home Assistant: each name with its entity ID. */
+  private _meterNames(stats: readonly string[]): string {
+    return stats
+      .map((stat) => {
+        const name = this._name(stat);
+        return name === stat ? stat : `${name} (${stat})`;
+      })
+      .join(", ");
   }
 
   /**
@@ -2450,8 +2464,12 @@ export class EnergyFlowMapperPanel extends LitElement {
    * load; the dialog checks the children again).
    */
   private _restEntry(parent: string, label: "rest_create" | "rest_create_here"): TemplateResult {
-    const reason = restBlocked(this._restPrefs(), parent, [...this._rests()], (stat) => this._info(stat));
-    const why = reason === null ? null : this._t(REST_REASON_KEYS[reason]);
+    const rest = [this._restPrefs(), parent, [...this._rests()], (stat: string) => this._info(stat)] as const;
+    const reason = restBlocked(...rest);
+    const why =
+      reason === null
+        ? null
+        : this._t(REST_REASON_KEYS[reason], { meters: this._meterNames(restCheck(...rest).daily ?? []) });
     return html`<button
         class="rest-create"
         ?disabled=${why !== null}
@@ -5466,7 +5484,7 @@ export class EnergyFlowMapperPanel extends LitElement {
             </p>
             <p class="hint">${this._t("rest_follows")}</p>`
         : html`<div class="warning rest-reason">
-            <p>${this._t(REST_REASON_KEYS[reason])}</p>
+            <p>${this._t(REST_REASON_KEYS[reason], { meters: this._meterNames(inputs.daily ?? []) })}</p>
             ${periodic.length
               ? html`<ul>
                   ${periodic.map(

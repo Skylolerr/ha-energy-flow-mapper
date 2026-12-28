@@ -1257,12 +1257,14 @@ class RestInputs:
 
     A list is None exactly when its reason is set. Reasons: `no_parent`,
     `no_children`, `no_home`, `external`, `daily` and (power only) `no_power`.
+    `daily` names the meters behind the reason `daily`, in formula order.
     """
 
     energy: list[Term] | None
     power: list[Term] | None
     energy_reason: str | None
     power_reason: str | None
+    daily: list[str] = field(default_factory=list)
 
 
 def rest_parent(device: Device) -> str:
@@ -1360,11 +1362,9 @@ def rest_inputs(
     energy += [(child[STAT], -1) for child in children]
 
     if any(stat in external for stat, _ in energy):
-        reason = "external"
-    elif any(stat in daily for stat, _ in energy):
-        reason = "daily"
-    if reason is not None:
-        return RestInputs(None, None, reason, reason)
+        return RestInputs(None, None, "external", "external")
+    if resetting := [stat for stat, _ in energy if stat in daily]:
+        return RestInputs(None, None, "daily", "daily", resetting)
 
     power: list[Term] = []
     for rate, sign in [(own_rate, 1), *((c.get(RATE), -1) for c in children)]:

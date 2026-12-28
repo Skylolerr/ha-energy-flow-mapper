@@ -42,6 +42,8 @@ export interface HintNames {
   solarName: (stat: string) => string;
   /** Whether a statistic is a solar's counter. */
   isSolarMeter: (stat: string) => boolean;
+  /** The meters of a rest of `parent` known to reset every day, named; "" for none. */
+  dailyMeters: (parent: string) => string;
 }
 
 /** The role a hint names (a source's power hint), or null. */
@@ -158,6 +160,10 @@ export function hintText(hint: Hint, names: HintNames): string {
     }
     case "rest_problem": {
       const parent = String(data.parent ?? "");
+      const meters = data.problem === "daily" ? names.dailyMeters(parent) : "";
+      if (meters) {
+        return t("rest_problem_daily_meters", { name: names.name(hint.stat), meters });
+      }
       return t(REST_PROBLEM_KEYS[String(data.problem)] ?? "rest_problem_unknown", {
         name: names.name(hint.stat),
         parent: parent === "home" ? t("home") : names.name(parent),

@@ -331,6 +331,9 @@ async def async_create_rest(  # noqa: PLR0913, PLR0917
         raise _refused("rest_exists")
     inputs = await async_rest_inputs(hass, helpers, prefs, parent)
     if inputs.energy is None:
+        if inputs.daily:
+            meters = ", ".join(_entity_name(hass, entity) for entity in inputs.daily)
+            raise _refused("rest_daily", meters=meters)
         raise _refused(f"rest_{inputs.energy_reason}")
     children = rest_child_stats(prefs, parent, helpers.rests())
     held = {

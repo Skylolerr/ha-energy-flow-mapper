@@ -7652,7 +7652,7 @@ describe("rest devices", () => {
     untrackedBlock(el, "sensor.server")!.click();
     await settle(el);
     expect(dialogButton(el, "Create as a device").disabled).toBe(true);
-    expect(dialogText(el)).toContain("resets its counter every day");
+    expect(dialogText(el)).toContain("every day: Sonos amp (sensor.sonos).");
 
     // The parent's own meter resetting every day is refused as well.
     const parentDaily = mockHass();
@@ -7664,7 +7664,7 @@ describe("rest devices", () => {
     elParent._dialog = { kind: "actions", stat: "sensor.server" };
     await settle(elParent);
     expect(dialogButton(elParent, "Track as a device").disabled).toBe(true);
-    expect(dialogText(elParent)).toContain("resets its counter every day");
+    expect(dialogText(elParent)).toContain("every day: Server & co (sensor.server).");
 
     // Found by the check in the dialog: Create is disabled with the reason.
     const checked = mockHass();

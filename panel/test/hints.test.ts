@@ -29,11 +29,22 @@ const names: HintNames = {
   sensorName: (entityId) => `sensor(${entityId})`,
   solarName: (stat) => `solar(${stat})`,
   isSolarMeter: (stat) => stat === "sensor.solar",
+  dailyMeters: (parent) => (parent === "sensor.washer" ? "Washer (sensor.washer)" : ""),
 };
 
 function hint(code: string, data: Record<string, unknown> = {}, stat = "sensor.meter"): Hint {
   return { code, stat, kind: "electricity", data };
 }
+
+describe("a rest device with a daily meter", () => {
+  it("names the meter when the panel knows it", () => {
+    const known = hintText(hint("rest_problem", { problem: "daily", parent: "sensor.washer" }), names);
+    expect(known).toContain("“name(sensor.meter)” counts nothing");
+    expect(known).toContain("Washer (sensor.washer)");
+    const unknown = hintText(hint("rest_problem", { problem: "daily", parent: "sensor.oven" }), names);
+    expect(unknown).toContain("name(sensor.oven), a device below or a source");
+  });
+});
 
 describe("hint events", () => {
   it("knows the safety-net hints and their event", () => {

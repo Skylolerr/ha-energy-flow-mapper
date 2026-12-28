@@ -1359,6 +1359,13 @@ describe("rest devices", () => {
     expect(restInputs(meter, HOME_REST, ["r"], { daily: ["sensor.pv"] }).energyReason).toBeNull();
   });
 
+  it("names the daily meters, in the order of the formula, and no others", () => {
+    const data = restPrefs([device("p"), device("a", "p"), device("b", "p")]);
+    expect(restInputs(data, "p", [], { daily: ["b", "x", "p"] }).daily).toEqual(["p", "b"]);
+    expect(restInputs(data, "p", [], { daily: ["x"] }).daily).toBeUndefined();
+    expect(restInputs(data, "p", [], { external: ["a"], daily: ["b"] }).daily).toBeUndefined();
+  });
+
   it("stale rests", () => {
     const devices = [
       device("p"),

@@ -2687,6 +2687,14 @@ def test_rest_inputs_daily_on_any_input() -> None:
     assert rest_inputs(meter, HOME, ["r"], daily=["sensor.pv"]).energy_reason is None
 
 
+def test_rest_inputs_name_the_daily_meters() -> None:
+    """The meters that reset are named, in the order of the formula, and no others."""
+    data = _rest_prefs([device("p"), device("a", "p"), device("b", "p")])
+    assert rest_inputs(data, "p", [], daily=["b", "x", "p"]).daily == ["p", "b"]
+    assert rest_inputs(data, "p", [], daily=["x"]).daily == []
+    assert rest_inputs(data, "p", [], external=["a"], daily=["b"]).daily == []
+
+
 def test_stale_rests() -> None:
     devices = [
         device("p"),
