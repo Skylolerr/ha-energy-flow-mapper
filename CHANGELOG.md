@@ -25,6 +25,8 @@ and Home Assistant show when they offer the update.
   the solar was only placed although its meter does not count it.
 - **What to check**, in the dialog and in the README: how to see whether a meter counts the
   solar already, and what to look at after saving.
+- **A way out for meters that reset every day and have no total:** the message at untracked
+  consumption now suggests a *Utility Meter* helper with *No cycle*.
 
 ### 🐛 Fixed
 

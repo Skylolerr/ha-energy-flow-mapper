@@ -7860,6 +7860,8 @@ describe("rest devices", () => {
     await settle(el);
     expect(dialogButton(el, "Create as a device").disabled).toBe(true);
     expect(dialogText(el)).toContain("every day: Sonos amp (sensor.sonos).");
+    // Also what to do when the device has no total.
+    expect(dialogText(el)).toContain("create a “Utility Meter” helper for it with “No cycle”");
 
     // The parent's own meter resetting every day is refused as well.
     const parentDaily = mockHass();

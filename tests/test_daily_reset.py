@@ -16,6 +16,7 @@ from custom_components.energy_flow_mapper import candidates as candidates_module
 from custom_components.energy_flow_mapper import stats_probe
 from custom_components.energy_flow_mapper.const import DOMAIN
 from custom_components.energy_flow_mapper.daily_reset import async_daily_resetting
+from custom_components.energy_flow_mapper.stats_probe import periodic_utility_meter
 
 from .common import MockConfigEntry, WebSocketGenerator
 
@@ -487,3 +488,41 @@ async def test_daily_resetting_keeps_utility_meters_when_the_recorder_fails(
     }
     hass.config.components.remove("recorder")
     assert await async_daily_resetting(hass, stats) == {"sensor.daily_meter"}
+
+
+@pytest.mark.parametrize(("cycle", "daily"), [("none", False), ("daily", True)])
+async def test_a_utility_meter_without_a_cycle_counts_on(
+    hass: HomeAssistant, cycle: str, daily: bool
+) -> None:
+    """What the message suggests: it counts on when its source starts again at 0."""
+    attributes = {
+        "device_class": "energy",
+        "state_class": "total_increasing",
+        "unit_of_measurement": "kWh",
+    }
+    hass.states.async_set("sensor.fridge_today", "3", attributes)
+    entry = MockConfigEntry(
+        domain="utility_meter",
+        title="Fridge total",
+        options={
+            "name": "Fridge total",
+            "source": "sensor.fridge_today",
+            "cycle": cycle,
+            "offset": 0,
+            "tariffs": [],
+            "net_consumption": False,
+            "delta_values": False,
+            "periodically_resetting": True,
+            "always_available": False,
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    for value in ("5", "0", "1"):
+        hass.states.async_set("sensor.fridge_today", value, attributes)
+        await hass.async_block_till_done()
+    state = hass.states.get("sensor.fridge_total")
+    assert state is not None
+    assert float(state.state) == 3
+    assert periodic_utility_meter(hass, "sensor.fridge_total") is daily

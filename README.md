@@ -377,7 +377,10 @@ dashboard.
 - It is not offered when an external statistic is involved (a helper cannot read it), a
   meter it would count starts again at 0 every day (the device itself, a device below or,
   for Home, a source such as a solar's daily yield), or – for Home – the home consumption
-  is not known.
+  is not known. For a meter that starts again at 0 every day, use the device's total instead.
+  If it has none, create a *Utility Meter* helper for it with the reset cycle *No cycle* (one
+  with a cycle starts again at 0 as well; keep *Periodically resetting* on), then ⋮ →
+  *Replace with …*.
 
 **It follows your settings.** Add, move or remove devices – in the panel, on Home
 Assistant's energy page, by a restore or an import – and the formula follows without a

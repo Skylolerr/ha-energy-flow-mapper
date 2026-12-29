@@ -170,7 +170,7 @@
       "message": "Eine Eingangsgrösse ist eine externe Statistik, die ein Helfer nicht lesen kann. Der nicht erfasste Verbrauch lässt sich nicht berechnen."
     },
     "rest_daily": {
-      "message": "Ein beteiligter Zähler setzt sich täglich zurück: {meters}. Daher lässt sich der nicht erfasste Verbrauch nicht zuverlässig berechnen. Nutze dort einen Zähler, der weiterzählt, etwa den Gesamtzähler."
+      "message": "Ein beteiligter Zähler setzt sich täglich zurück: {meters}. Daher lässt sich der nicht erfasste Verbrauch nicht zuverlässig berechnen. Nutze dort einen Zähler, der weiterzählt, etwa den Gesamtzähler. Gibt es keinen, lege dafür einen Helfer «Verbrauchszähler» mit «Kein Zyklus» an."
     },
     "rest_exists": {
       "message": "Dieses Gerät hat bereits ein Restgerät."

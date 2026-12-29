@@ -170,7 +170,7 @@
       "message": "An input is an external statistic, which a helper cannot read. Its untracked consumption cannot be calculated."
     },
     "rest_daily": {
-      "message": "A meter involved resets its counter every day: {meters}. So the untracked consumption cannot be calculated reliably. Use a meter that keeps counting there, such as its total."
+      "message": "A meter involved resets its counter every day: {meters}. So the untracked consumption cannot be calculated reliably. Use a meter that keeps counting there, such as its total. If there is none, create a “Utility Meter” helper for it with “No cycle”."
     },
     "rest_exists": {
       "message": "This device already has a rest device."
