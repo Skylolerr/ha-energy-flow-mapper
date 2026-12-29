@@ -297,9 +297,9 @@ each placed solar, the devices from its place outwards (`devices_above`, mirrore
 
 `counts` gives an unticked row and no hint, `dark` a row and no hint (it would come and go
 with the weather). The setup lists them all (`above` in the preview, each with its own
-`Plan`); only a sure verdict with a method that fits is preselected. A `needs` whose
-"From power" is not known to have a sign is ticked too: the meter is wrong now, and the
-row says what to look at. `create_solar_setup` takes the ticked ones, plans each again right before
+`Plan`); only a sure verdict with a method that fits is preselected. "From
+power" fits when the power is known to have a sign: below 0 in the last days or, by month,
+in the last `SIGN_DAYS` days (`signed`). An unsigned one would count the solar twice. `create_solar_setup` takes the ticked ones, plans each again right before
 creating it (the solar helpers of the first are reused) and undoes everything when one
 fails. The panel replaces all of them in the draft as one step. The hint `solar_above`
 (one per meter: `solar`, `also`, `placed_at`, `verdict`, `why`) covers saved settings; at

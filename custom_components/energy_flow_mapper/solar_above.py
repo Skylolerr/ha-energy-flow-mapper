@@ -60,6 +60,8 @@ from .sum_meter import SolarHolds
 
 # Days of hourly statistics a meter is judged by.
 JUDGE_DAYS: Final = 3
+# Days in which a power below 0 shows that it has a sign.
+SIGN_DAYS: Final = 365
 # An hour with sun has this much solar (W), one without at most NIGHT_W.
 SUN_W: Final = 200.0
 NIGHT_W: Final = 20.0
@@ -142,6 +144,10 @@ def _fed_in(hours: Sequence[Hour]) -> bool:
     ]
     if len(possible) < FEW_ODD * len(out):
         return False
+    dark = [h.meter for h in hours if h.solar is not None and h.solar <= NIGHT_W]
+    if len(dark) >= MIN_HOURS and median(dark) > METER_W:
+        # Above 0 without sun: it is the right way around, whatever ran at noon.
+        return True
     others = [
         hour.solar
         for hour in hours
@@ -175,14 +181,7 @@ def judge(hours: Sequence[Hour]) -> tuple[Verdict, Why]:
     ]
     sun = [row for row in known if row[1] >= max(SUN_W, 2 * row[2])]
     night = [row for row in known if row[1] <= NIGHT_W]
-    strengths = [solar for _, solar, *_ in sun]
-    if (
-        dark
-        or len(sun) < MIN_HOURS
-        or len(night) < MIN_HOURS
-        # A steady weak sun: a load that is off by day would look the same.
-        or max(strengths) - min(strengths) < 2 * METER_W
-    ):
+    if dark or len(sun) < MIN_HOURS or len(night) < MIN_HOURS:
         return unknown
 
     def share(rows: Sequence[tuple[float, float, float, bool]], test: Any) -> float:
@@ -202,17 +201,26 @@ def judge(hours: Sequence[Hour]) -> tuple[Verdict, Why]:
     with_solar = share(sun, lambda over, solar, tol, _c: near(over + solar, solar, tol))
     without = share(sun, lambda over, solar, tol, _c: near(over, solar, tol))
     if with_solar >= MOST and without < MOST:
-        return Verdict.NEEDS, Why.FED_IN if fed_in else Why.CHILDREN
+        if fed_in:
+            return Verdict.NEEDS, Why.FED_IN
+        # Short by the same all day: a load that only runs at night looks so too.
+        steady = median(over for over, *_ in sun)
+        same = share(
+            sun,
+            lambda over, solar, tol, _c: (
+                abs(over - steady) <= max(2 * tol, SOLAR_SHARE * solar)
+            ),
+        )
+        return unknown if same >= MOST else (Verdict.NEEDS, Why.CHILDREN)
     if fed_in:
         # Below 0, and yet its devices with the sun as at night: which is it?
         return (Verdict.UNCLEAR, Why.MISMATCH) if without >= MOST else unknown
-    if (
+    counts = (
         without >= MOST
         and with_solar < MOST
         and all(complete for *_, complete in (*sun, *night))
-    ):
-        return Verdict.COUNTS, Why.CHILDREN
-    return unknown
+    )
+    return (Verdict.COUNTS, Why.CHILDREN) if counts else unknown
 
 
 # --- The settings ------------------------------------------------------------
@@ -584,6 +592,8 @@ class Row:
     plan: Plan | None
     # What its devices use now (W), and whether every one has a value.
     used: tuple[float | None, bool]
+    # Whether its power is known to go below 0 when it feeds in.
+    signed: bool = False
     # Why it cannot be planned at all (an exception key), and about what.
     refused: tuple[str, str] | None = None
 
@@ -591,9 +601,9 @@ class Row:
     def preselect(self) -> bool:
         """Return True if it surely misses the solar and there is a way to add it.
 
-        "From power" also when the meter has not fed in yet, so that its power
-        is not known to have a sign: the comparison shows that it is short now,
-        and the panel says what to look at once it feeds in.
+        "From power" needs a power with a sign: one that shows only how much
+        flows would count the solar twice once the meter feeds in. The panel
+        says so, and the user ticks it.
         """
         plan = self.plan
         if (
@@ -605,7 +615,7 @@ class Row:
             return False
         return plan.status(plan.method).verified or (
             plan.method is Method.POWER
-            and self.above.why in (Why.CHILDREN, Why.GROSS, Why.DEVICE)
+            and (self.signed or self.above.why in (Why.GROSS, Why.DEVICE))
         )
 
     def as_dict(self, hass: HomeAssistant) -> dict[str, Any]:
@@ -618,6 +628,7 @@ class Row:
             "why": self.above.why,
             "also": list(self.also),
             "preselect": self.preselect,
+            "signed": self.signed,
             "used_w": None if self.used[0] is None else round(self.used[0], 1),
             "used_all": self.used[1],
             "plan": plan.as_dict(hass) if plan is not None else None,
@@ -632,6 +643,29 @@ class Draft:
 
     prefs: Prefs
     saved: Prefs
+
+
+async def _async_signed(hass: HomeAssistant, judged: Judged) -> set[str]:
+    """Return the meters above whose power went below 0 in the last year.
+
+    Read by month: in a dark winter the last days alone cannot show it.
+    """
+    powers = {
+        above.stat: power
+        for above in judged.above
+        if above.why is Why.CHILDREN
+        and (power := judged.tree.powers.get(above.stat)) is not None
+    }
+    if not powers:
+        return set()
+    rows = await async_statistics(hass, {*powers.values()}, SIGN_DAYS, "month", {"min"})
+    return {
+        stat
+        for stat, power in powers.items()
+        if any(
+            (row.get("min") or 0.0) < -METER_W for row in (rows or {}).get(power, ())
+        )
+    }
 
 
 async def async_rows(
@@ -657,6 +691,7 @@ async def async_rows(
         hass, prefs, helpers, Solars(holds, placed, choices.stat, choices.invert)
     )
     found = {above.stat: above for above in judged.above}
+    signed = await _async_signed(hass, judged)
 
     async def row(above: Above) -> Row:
         also = tuple(solar for solar in above.solars if solar != choices.solar)
@@ -670,8 +705,8 @@ async def async_rows(
             # A power of the draft it cannot use: only this meter is left out.
             entity = (err.translation_placeholders or {}).get("entity_id", above.stat)
             refused = (err.translation_key or "not_offered", entity)
-            return Row(above, also, None, used, refused)
-        return Row(above, also, plan, used)
+            return Row(above, also, None, used, refused=refused)
+        return Row(above, also, plan, used, above.stat in signed)
 
     return list(
         await asyncio.gather(

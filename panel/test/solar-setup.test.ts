@@ -1361,14 +1361,25 @@ describe("the meters above the circuit", () => {
     expect(last(mock, CREATE)).not.toHaveProperty("above");
   });
 
+  it("does not say what else a meter misses when it seems to count the solar", async () => {
+    const { el } = await list([row("sensor.panel", { verdict: "counts", why: "children", also: ["sensor.balcony"], preselect: false })]);
+    expect(rowOf(el, "sensor.panel").querySelector(".solar-above-also")).toBeNull();
+  });
+
   it("says what is still open at a sure meter that never fed in", async () => {
     const methods: SolarPreview["methods"] = [
       { method: "power", offered: true, verified: false, reason: "unverified_power_unsigned" },
     ];
-    const { el } = await list([row("sensor.panel", { why: "children" }, { methods })]);
+    const { el } = await list([row("sensor.panel", { why: "children", preselect: false, signed: false }, { methods })]);
+    expect(tick(el, "sensor.panel").checked).toBe(false);
     const text = flat(rowOf(el, "sensor.panel"));
     expect(text).toContain("its power must go below 0");
     expect(text).not.toContain("not verified");
+    // Below 0 some time in the last year: nothing is open.
+    const signed = await list([row("sensor.panel", { why: "children", signed: true }, { methods })]);
+    expect(rowOf(signed.el, "sensor.panel").querySelector(".solar-above-status")).toBeNull();
+    tick(el, "sensor.panel").click();
+    await settle(el);
     expect(flat(el.querySelector(".solar-above-creates")!)).toContain("“… gross” and “… gross power”");
     const unsure = await list([row("sensor.panel", { verdict: "unclear", why: "unknown", preselect: false }, { methods })]);
     expect(flat(rowOf(unsure.el, "sensor.panel"))).toContain("not verified");

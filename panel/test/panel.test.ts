@@ -6215,7 +6215,7 @@ describe("hints and solar setup", () => {
       await settle(el);
       const text = details(el).querySelector('[data-code="solar_above"]')!.textContent!.replace(/\s+/g, " ");
       expect(text).toContain("it is not clear whether this meter counts it");
-      expect(text).toContain("It also misses:");
+      expect(text).toContain("The same goes for:");
     });
 
     it("a meter whose values fit neither way says to check them first", async () => {

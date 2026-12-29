@@ -77,7 +77,7 @@ type PowerRow = tuple[datetime, datetime, float]
 type Rows = dict[str, list[Any]]
 # (stopped, started again) of Home Assistant, UTC timestamps.
 type Downtime = tuple[float, float]
-type Period = Literal["5minute", "hour"]
+type Period = Literal["5minute", "hour", "month"]
 type StatType = Literal["change", "last_reset", "max", "mean", "min", "state", "sum"]
 
 

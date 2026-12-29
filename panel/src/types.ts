@@ -299,6 +299,8 @@ export interface SolarAbove {
   also: string[];
   /** Whether it is ticked from the start: sure, with a method that fits. */
   preselect: boolean;
+  /** Whether its power is known to go below 0 when it feeds in. */
+  signed?: boolean;
   /** What the devices below it use now (W), and whether every one has a value. */
   used_w: number | null;
   used_all: boolean;

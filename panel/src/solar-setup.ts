@@ -848,7 +848,7 @@ export class EfmSolarSetup extends LitElement {
       <p class="hint solar-above-why ${row.verdict}">
         ${this._t(`solar_above_why_${row.verdict === "counts" ? "counts" : row.why}`, { name, solar })}
       </p>
-      ${row.also.length
+      ${row.also.length && row.verdict === "needs"
         ? html`<p class="hint solar-above-also">
             ${t("solar_above_also", { name, solars: row.also.map((s) => this.context.name(s)).join(", ") })}
           </p>`
@@ -874,9 +874,9 @@ export class EfmSolarSetup extends LitElement {
             </select>
           </label>`
         : nothing}
-      ${status?.offered && !status.verified && status.reason
+      ${status?.offered && !status.verified && status.reason && !(row.signed && status.reason === "unverified_power_unsigned")
         ? html`<p class="hint solar-above-status">
-            ${row.verdict === "needs" && status.reason === "unverified_power_unsigned"
+            ${row.why === "children" && row.verdict === "needs" && status.reason === "unverified_power_unsigned"
               ? t("solar_above_sign")
               : this._t(`reason_${status.reason}`, { device: this._device(plan!.drawn) })}
           </p>`

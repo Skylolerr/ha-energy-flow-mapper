@@ -184,3 +184,26 @@ def test_fed_in_without_the_solars_power_is_not_known() -> None:
     """Below 0, but nobody knows whether with the sun: it may be turned around."""
     found = [replace(h, solar=None) for h in hours("net")]
     assert judge(found) == (Verdict.UNCLEAR, Why.UNKNOWN)
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_big_load_at_noon_does_not_hide_the_feeding_in(listed: bool) -> None:
+    """It feeds in in the morning and evening; its nights show the right sign."""
+    found = []
+    for index, solar in enumerate(DAYS):
+        load = 150 + (3000 if 10 <= index % 24 < 14 else 0)
+        found.append(
+            Hour(load - solar, load if listed else None, solar, listed, index // 24)
+        )
+    assert judge(found) == (Verdict.NEEDS, Why.FED_IN)
+
+
+@pytest.mark.parametrize("night", [600, 700])
+def test_a_capped_sun_and_a_load_at_night_prove_nothing(night: float) -> None:
+    """A gross meter: a load that is off by day looks like 800 W of solar."""
+    day = [0.0] * 6 + [300, 600, *[800] * 8, 600, 300] + [0.0] * 6
+    found = [
+        Hour(400 + (0 if solar else night), 400, solar, complete=True, day=index // 24)
+        for index, solar in enumerate(day * 3)
+    ]
+    assert judge(found)[0] is Verdict.UNCLEAR

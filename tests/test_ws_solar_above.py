@@ -181,6 +181,17 @@ async def hints(
     return {h["stat"]: h["data"] for h in got["hints"] if h["code"] == "solar_above"}
 
 
+def _unverified(real: Callable[..., Any]) -> Callable[..., Any]:
+    """Return `async_plan` with no method known to fit."""
+
+    async def fake(*args: Any) -> Any:
+        plan = await real(*args)
+        plan.statuses = [replace(status, verified=False) for status in plan.statuses]
+        return plan
+
+    return fake
+
+
 @pytest.mark.usefixtures("loaded_entry", "house")
 async def test_preview_lists_every_meter_above(
     hass: HomeAssistant, hass_ws_client: WebSocketGenerator
@@ -244,6 +255,36 @@ async def test_what_a_meter_is_says_more_than_a_comparison(
     monkeypatch.setattr(solar_above, "classify_meter", fake)
     row = by_stat(await shown(hass_ws_client, hass))[PANEL]
     assert (row["verdict"], row["why"]) == ("needs", "device")
+
+
+@pytest.mark.usefixtures("loaded_entry")
+@pytest.mark.parametrize("signed", [True, False])
+async def test_a_power_without_a_known_sign_is_not_ticked(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    house: SetPowers,
+    rows: Rows,
+    monkeypatch: pytest.MonkeyPatch,
+    signed: bool,
+) -> None:
+    """The panel misses the solar and never fed in lately; the year may tell."""
+    house()
+    for stat in (PANEL, BARN):
+        for row in rows[_power(stat)]:
+            row["mean"] += 3000
+    evidence_free = solar_above.async_statistics
+
+    async def fake(hass: HomeAssistant, ids: set[str], days: int, *args: Any) -> Any:
+        if days == solar_above.SIGN_DAYS:
+            return {_power(PANEL): [{"min": 100.0}, {"min": -900.0 if signed else 0}]}
+        return await evidence_free(hass, ids, days, *args)
+
+    monkeypatch.setattr(solar_above, "async_statistics", fake)
+    monkeypatch.setattr(solar_above, "async_plan", _unverified(solar_above.async_plan))
+    row = by_stat(await shown(hass_ws_client, hass))[PANEL]
+    assert (row["verdict"], row["why"]) == ("needs", "children")
+    assert row["signed"] is signed
+    assert row["preselect"] is signed
 
 
 @pytest.mark.usefixtures("loaded_entry", "house")
