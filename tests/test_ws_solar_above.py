@@ -88,9 +88,7 @@ type Rows = dict[str, list[dict[str, float]]]
 type SetPowers = Callable[..., None]
 
 pytestmark = pytest.mark.usefixtures("evidence")
-WITH_SOLAR = (
-    "{{ states('sensor.x_energy') | float + states('sensor.solar_energy') | float }}"
-)
+WITH_SOLAR = "{{ states('sensor.lathe_energy') | float + states('sensor.solar_energy') | float }}"
 
 
 @pytest.fixture
@@ -213,14 +211,15 @@ async def test_preview_leaves_out_meters_that_count_the_solar(
 
 
 @pytest.mark.usefixtures("loaded_entry", "house")
+@pytest.mark.parametrize("made_of", [WITH_SOLAR, "{{ states('sensor.solar_energy') }}"])
 async def test_preview_leaves_out_a_meter_made_with_the_solar(
-    hass: HomeAssistant, hass_ws_client: WebSocketGenerator, rows: Rows
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator, rows: Rows, made_of: str
 ) -> None:
     """What a helper is made of is sure, without any statistics."""
     rows.clear()
     er.async_get(hass).async_remove(PANEL)
     hass.states.async_remove(PANEL)
-    _template(hass, PANEL, WITH_SOLAR)
+    _template(hass, PANEL, made_of)
     assert list(by_stat(await shown(hass_ws_client, hass))) == [HOUSE]
 
 

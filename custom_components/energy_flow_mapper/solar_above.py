@@ -432,7 +432,12 @@ async def async_judge(
 
     def counts(meter: str, solar: str) -> bool:
         if meter not in counted:
-            counted[meter] = counted_solars(hass, prefs, given.holds, meter)
+            # One that is the solar itself misses nothing.
+            counted[meter] = (
+                solars
+                if given.holds.is_solar(meter)
+                else counted_solars(hass, prefs, given.holds, meter)
+            )
         return solar in counted[meter]
 
     tree = _Tree(
