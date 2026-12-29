@@ -466,6 +466,8 @@ def _returned_hints(
 def _above_hint(above: Above) -> dict[str, Any]:
     """Return the hint of a meter above a solar that does not surely count it.
 
+    Also of the circuit itself (`placed_at` is `stat`) when its power shows that
+    it does not count the solar placed there.
     One per meter: `solar` is the first solar it misses, `also` the others;
     `verdict` "needs" or "unclear" and `why` say how sure that is.
     """

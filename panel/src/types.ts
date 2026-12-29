@@ -181,6 +181,7 @@ export type HintCode =
   | "gross_unknown"
   | "solar_term_short"
   | "solar_term_high"
+  | "solar_above"
   // The panel's own hints of rest devices.
   | "rest_problem"
   | "rest_power_lost"
@@ -278,6 +279,31 @@ export interface SolarPreview {
   /** Why EM, Plug or Net create no gross power although both powers exist (a reason key). */
   power_reason?: string | null;
   /** Why the setup cannot be done (an error key), or null. */
+  blocked: string | null;
+  blocked_entity: string | null;
+  /** The meters above the circuit that miss this solar too, the nearest first. */
+  above?: SolarAbove[];
+}
+
+/**
+ * A meter above the circuit that does not surely count the solar
+ * (`solar_above.Row`), with the plan to replace it by a gross meter.
+ */
+export interface SolarAbove {
+  stat: string;
+  /** Whether the solar must be added: known, or not. */
+  verdict: "needs" | "unclear";
+  /** What that rests on: `fed_in`, `children`, `device`, `gross`, `mismatch` or `unknown`. */
+  why: string;
+  /** Other solars below it that it does not count either. */
+  also: string[];
+  /** Whether it is ticked from the start: sure, with a method that fits. */
+  preselect: boolean;
+  /** What the devices below it use now (W), and whether every one has a value. */
+  used_w: number | null;
+  used_all: boolean;
+  /** Its own plan, or null when it cannot be planned (`blocked`). */
+  plan: SolarPreview | null;
   blocked: string | null;
   blocked_entity: string | null;
 }

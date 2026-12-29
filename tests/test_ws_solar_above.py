@@ -88,7 +88,10 @@ type Rows = dict[str, list[dict[str, float]]]
 type SetPowers = Callable[..., None]
 
 pytestmark = pytest.mark.usefixtures("evidence")
-WITH_SOLAR = "{{ states('sensor.lathe_energy') | float + states('sensor.solar_energy') | float }}"
+WITH_SOLAR = (
+    "{{ states('sensor.lathe_energy') | float"
+    " + states('sensor.solar_energy') | float }}"
+)
 
 
 @pytest.fixture
@@ -437,13 +440,40 @@ async def test_hint_at_the_meters_above_a_placed_solar(
         "verdict": "needs",
         "why": "fed_in",
     }
-    assert await hints(hass_ws_client, hass) == {PANEL: data, HOUSE: data}
+    # The shop too: here it is only placed, its meter is still the net one.
+    assert await hints(hass_ws_client, hass) == {SHOP: data, PANEL: data, HOUSE: data}
     # At the house connection it is in no circuit.
     await places.async_set(SOLAR, "home")
     assert await hints(hass_ws_client, hass) == {}
     # No longer a device.
     await places.async_set(SOLAR, "sensor.gone")
     assert await hints(hass_ws_client, hass) == {}
+
+
+async def test_hint_at_a_circuit_that_does_not_count_its_solar(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+    house: SetPowers,
+    rows: Rows,
+) -> None:
+    """*My meter already counts the solar* was wrong: measured, not guessed."""
+    house((SHOP,))
+    await loaded_entry.runtime_data.solar_places.async_set(SOLAR, SHOP)
+    assert await hints(hass_ws_client, hass) == {
+        SHOP: {
+            "solar": SOLAR,
+            "also": [],
+            "placed_at": SHOP,
+            "verdict": "needs",
+            "why": "fed_in",
+        }
+    }
+    # It does count it, or nothing is known: the user said so.
+    house(())
+    assert await hints(hass_ws_client, hass) == {}
+    rows.clear()
+    assert SHOP not in await hints(hass_ws_client, hass)
 
 
 async def test_hint_is_gone_where_the_solar_is_counted(
@@ -454,7 +484,7 @@ async def test_hint_is_gone_where_the_solar_is_counted(
 ) -> None:
     house((SHOP, PANEL))
     await loaded_entry.runtime_data.solar_places.async_set(SOLAR, SHOP)
-    assert list(await hints(hass_ws_client, hass)) == [PANEL]
+    assert list(await hints(hass_ws_client, hass)) == [PANEL, SHOP]
 
 
 async def test_setup_of_the_panel_from_its_hint(

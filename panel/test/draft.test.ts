@@ -9,6 +9,7 @@ import {
   changeKind,
   countedTwice,
   coverage,
+  devicesAbove,
   flowInLitresPerMinute,
   NEW_GRID,
   NEW_WATER,
@@ -312,6 +313,24 @@ describe("replaceChanges", () => {
   it("gives nothing for an unknown device or the same meter", () => {
     expect(replaceChanges(deep(), null, "unknown", "new", { kind: "electricity" })).toEqual([]);
     expect(replaceChanges(deep(), null, "kitchen", "kitchen", { kind: "electricity" })).toEqual([]);
+  });
+});
+
+describe("devicesAbove", () => {
+  it("lists the devices a device is included in, the nearest first; a loop ends", () => {
+    const devices = [
+      { stat_consumption: "top" },
+      { stat_consumption: "main", included_in_stat: "top" },
+      { stat_consumption: "shop", included_in_stat: "main" },
+      { stat_consumption: "lost", included_in_stat: "gone" },
+      { stat_consumption: "x", included_in_stat: "y" },
+      { stat_consumption: "y", included_in_stat: "x" },
+    ];
+    expect(devicesAbove(devices, "shop")).toEqual(["main", "top"]);
+    expect(devicesAbove(devices, "top")).toEqual([]);
+    expect(devicesAbove(devices, "lost")).toEqual([]);
+    expect(devicesAbove(devices, "unknown")).toEqual([]);
+    expect(devicesAbove(devices, "x")).toEqual(["y"]);
   });
 });
 

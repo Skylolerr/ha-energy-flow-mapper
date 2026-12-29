@@ -28,6 +28,7 @@ export const README_ANCHORS = {
   gross_off_input: "if-an-input-was-reset-or-replaced",
   gross_unknown: "gaps-in-a-gross-meter",
   solar_term: "solar-term-differs",
+  solar_above: "the-meters-above-the-circuit",
 } as const;
 
 /** How a hint names what it is about. */
@@ -184,6 +185,18 @@ export function hintText(hint: Hint, names: HintNames): string {
         solar: names.solarName(String(data.solar)),
         device: names.name(String(data.placed_at)),
       });
+    case "solar_above": {
+      const also: string[] = Array.isArray(data.also) ? data.also.filter((s) => typeof s === "string") : [];
+      const what = { solar: names.solarName(String(data.solar)), device: names.name(String(data.placed_at)) };
+      return [
+        data.placed_at === hint.stat
+          ? t("hint_solar_here", what)
+          : t(data.verdict === "needs" ? "hint_solar_above" : "hint_solar_above_unclear", what),
+        ...(also.length
+          ? [t("hint_solar_above_also", { solars: also.map((stat) => names.solarName(stat)).join(", ") })]
+          : []),
+      ].join(" ");
+    }
     case "solar_term_short":
     case "solar_term_high":
       return t(hint.code === "solar_term_short" ? "hint_solar_term_short" : "hint_solar_term_high", {
@@ -273,6 +286,8 @@ export function hintReadme(hint: Hint): string | null {
     case "solar_term_short":
     case "solar_term_high":
       return `${README_URL}#${README_ANCHORS.solar_term}`;
+    case "solar_above":
+      return `${README_URL}#${README_ANCHORS.solar_above}`;
     default:
       return null;
   }

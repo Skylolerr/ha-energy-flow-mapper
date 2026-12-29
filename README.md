@@ -444,8 +444,9 @@ feed in?*). Drag it onto the circuit the solar really feeds into:
 
 Without dragging (on a phone, or with the keyboard), *Choose circuit…* on the block lists
 the circuits. Without a solar source the free sensors say so, with *Add solar production*.
-When a sub panel around the solar's circuit gets a gross meter too (⋮ → *Solar feeds in
-here…*), the solar stays placed at its circuit; drag the block to move it.
+The meters around the solar's circuit miss the solar as well; the setup handles them in
+the same step, see [The meters above the circuit](#the-meters-above-the-circuit). The solar
+stays placed at its circuit; drag the block to move it.
 
 A placed solar is a block below its circuit, in the solar colour with its current value,
 in the diagram, the list, the dashboard card and «Save as image». It only shows where the
@@ -550,7 +551,9 @@ and catch up after a gap.
    your draft, or found on the meter's device), and, when a gross power is built, the live
    check *Now: circuit … + solar … = …* with the switch *Turn the circuit's power around*
    (see [Live power](#live-power)).
-6. **What is created:** one line per helper, with a name you can change: the device's name
+6. **Meters above this circuit:** the meters around it that miss the solar as well, each
+   with a tick (see [The meters above the circuit](#the-meters-above-the-circuit)).
+7. **What is created:** one line per helper, with a name you can change: the device's name
    plus «gross» and «gross power», and the name of the solar's power sensor plus «(0 when
    offline)» and «energy».
    *Set up* creates them right away. The gross meter then takes the device's place in your
@@ -582,6 +585,50 @@ changed elsewhere meanwhile, the panel reloads them, keeps your draft and checks
   power sensors that *From power* needs;
 - a sensor it needs is disabled, or a meter whose value sets the start has none right now
   (*Check again* when it reports).
+
+### The meters above the circuit
+
+A meter only counts what passes through it. When a solar feeds into the *Shop panel* and
+the shop uses its energy right there, the *Main panel* above it never sees that energy. So
+with a gross meter for the shop alone, the shop seems to use more than the whole main
+panel, and the main panel's untracked consumption goes below 0.
+
+*Solar feeds in here…* therefore looks at every meter above the circuit and lists those
+that miss the solar, each with a tick, its value **now** and the **new** one. *Set up*
+creates the gross meters of all ticked ones in one go – all or none – and puts each in its
+old meter's place in your draft: one step to undo, and nothing changes until you save. The
+old meters are not deleted; the gross meters read them.
+
+**How it knows.** A meter that already counts the solar is not listed. It looks at
+
+- what the meter is made of, when it is a helper (a sum or template with the solar in it);
+- its power over the last 3 days: it went below 0 while the sun was shining, so it does
+  not count the solar;
+- the same 3 days compared with the devices below it: with sun it is short of just what
+  the solar produces.
+
+Only when that is sure is the meter ticked for you. If not, it says *Not sure* and why, and
+you decide.
+
+**What to check**
+
+| Look at | It is right when | If not |
+| --- | --- | --- |
+| The **new** value, while the sun shines | It is what the devices below use, or somewhat more | Much lower, or about twice as high: leave the meter unticked |
+| *Not sure* – the history of the meter's power on a sunny day | It falls when the sun comes out, or goes below 0: the meter does not count the solar, tick it | It stays at what the devices use: it counts the solar already, leave it unticked |
+| After saving: the untracked consumption around noon | A small amount | Clearly below 0: a meter above still misses the solar, or a device is in the wrong place |
+
+Without sun the two values are the same, so look at it during the day. A gross meter
+calculated *From power* starts at 0 and has no history; the old meter keeps its own.
+
+**An existing setup, or a meter you left unticked:** the meter gets a hint with *Set up a
+gross meter…*, also when a circuit with a solar is moved below another meter later. If the
+meter is right as it is, dismiss the hint. A circuit where the solar was only placed
+(*My meter already counts the solar*) gets a hint too when its power shows that it does
+not count it.
+
+**Two solars in two circuits:** set up one after the other. The meter above both is listed
+each time and then counts both.
 
 ### What it builds
 
@@ -710,6 +757,8 @@ in your draft must be saved first.
 
 They show only while a solar source exists:
 
+- *… feeds in at …, below this meter:* the meter misses a solar placed at a circuit below
+  it, or it is not sure; see [The meters above the circuit](#the-meters-above-the-circuit).
 - *Its device also counts returned energy:* the circuit's meter has a returned energy
   sensor on its device. It shows when that sensor is enabled and counted energy lately
   (at least 0.01 kWh in the last 3 days), or when it is disabled, the circuit has child

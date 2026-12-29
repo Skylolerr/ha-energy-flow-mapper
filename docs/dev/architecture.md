@@ -28,6 +28,7 @@ keep the energy settings safe. The user-facing behaviour is described in the REA
 | `untracked_meter.py` | Rest devices (a device's or Home's untracked consumption as a child device), see [Rest devices](#rest-devices): templates, create, add power, delete, recreate and `async_sync`; the terms come from `hierarchy.rest_inputs` |
 | `sum_meter.py` | "Create sum meter": member checks (`check_sum_members`: device class, one meter state class), `SolarHolds` and `check_no_solar`, `check_no_rest` (no rest helper as member), `async_create_sums` (meter sum and rate sum; a failure or cancel removes every sum of the request) |
 | `solar_setup.py` | The guided setup "Solar feeds in here", see [The solar setup](#the-solar-setup) |
+| `solar_above.py` | The meters above a solar's circuit: whether each counts the solar (`async_judge`, pure rule `judge`), their rows in the preview (`async_rows`) and creating all gross meters or none (`async_create_all`), see [The meters above](#the-meters-above) |
 | `transfer.py` | Export and import of the energy settings as a file |
 | `websocket.py` | All WebSocket commands (admin only, except the read-only card command), see [WebSocket commands](#websocket-commands) |
 | `frontend.py` | Serve the bundles, register the panel, load the card |
@@ -275,6 +276,31 @@ helpers. The setup never writes the energy settings.
   per `Role` from the panel, defaults from `Plan.default_name`. It returns the gross
   meter and the gross power (or None).
 
+### The meters above
+
+A physical meter around the solar's circuit misses the solar too (`solar_above.py`). For
+each placed solar, the devices from its place outwards (`devices_above`, mirrored as
+`devicesAbove` in `draft.ts`; our rest devices left out) are judged once per request:
+
+1. **Composition:** a meter whose inputs hold the solar counts it (`counted_solars`). No
+   statistics are read when that settles every meter.
+2. **`judge`** on the hourly mean/min of the last `JUDGE_DAYS` days, the innermost meter
+   first, so an outer one knows whether its child counts the solar: below 0 with sun →
+   `needs`/`fed_in`; compared with the children, the difference with sun equals the one at
+   night → `counts`, or does so only with the solar added → `needs`/`children`; neither →
+   `unclear`/`mismatch`.
+3. Without an answer, a gross meter of ours without this solar (`gross`) and a known EM or
+   plug (`device`) need it; anything else is `unclear`/`unknown`.
+
+`counts` gives neither a row nor a hint. The setup lists the others (`above` in the
+preview, each with its own `Plan`); only a sure verdict with a method that fits is
+preselected. `create_solar_setup` takes the ticked ones, plans each again right before
+creating it (the solar helpers of the first are reused) and undoes everything when one
+fails. The panel replaces all of them in the draft as one step. The hint `solar_above`
+(one per meter: `solar`, `also`, `placed_at`, `verdict`, `why`) covers saved settings; at
+the solar's own place it shows only when measured, because the user said the meter counts
+the solar.
+
 ### Sum meters
 
 `create_sum_meter` judges its members with `sum_meter.SolarHolds` on the saved settings.
@@ -313,8 +339,8 @@ All are `{DOMAIN}/<command>`, admin only (`@require_admin`) except `card`. Schem
 | `delete_rest_helpers` | `stat` (removed from the settings), `power?` (only the power helper its device no longer uses) | |
 | `retry_rest_sync` | – | `rest_failed` |
 | `daily_check` | `stats`, `power?` ({energy: power}, draft pairings) | `{evidence: {stat: StatsEvidence}, unknown}` |
-| `solar_setup_preview` | `stat`, `solar`, `method?`, `drawn?`, `returned?`, `invert?`, `periodic?` ({entity: bool}), `base_hash` + `changes` (both or neither) | The plan, see below |
-| `create_solar_setup` | the same, `method` required, `names?` ({role: name}), `offset`, `place?` | `entity_id`, `stat_rate` |
+| `solar_setup_preview` | `stat`, `solar`, `method?`, `drawn?`, `returned?`, `invert?`, `periodic?` ({entity: bool}), `place?`, `above?` ({stat: method}), `base_hash` + `changes` (both or neither) | The plan, see below |
+| `create_solar_setup` | the same, `method` required, `names?` ({role: name}), `offset`, `above?` (list of `stat`, `method`, `offset`, `names?`) | `entity_id`, `stat_rate`, `above` (the same per meter, with its old `stat`) |
 | `ignore_suggestion`, `clear_suggestions` | `kind`, `stat`, `parent`; `kind?` | `ignored` |
 | `dismiss_hint` | `code`, `kind`, `stat`, `role?`, `hour?`, `day?` | `dismissed` |
 | `place_solar` | `solar`, `stat` (a meter, `home` for the house connection, or null) | `places` |

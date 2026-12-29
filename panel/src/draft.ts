@@ -310,6 +310,27 @@ export function walk(nodes: TreeNode[]): TreeNode[] {
   return nodes.flatMap((node) => [node, ...walk(node.children)]);
 }
 
+/**
+ * The devices `stat` is included in, the nearest first, as `devices_above` in
+ * hierarchy.py. Empty for an unknown device; a parent that is no device, or a
+ * loop, ends it.
+ */
+export function devicesAbove(devices: Device[], stat: string): string[] {
+  const parents = new Map<string, string | null>();
+  for (const device of devices) {
+    if (!parents.has(device.stat_consumption)) {
+      parents.set(device.stat_consumption, device.included_in_stat ?? null);
+    }
+  }
+  const above: string[] = [];
+  let current = parents.get(stat) ?? null;
+  while (current !== null && parents.has(current) && current !== stat && !above.includes(current)) {
+    above.push(current);
+    current = parents.get(current) ?? null;
+  }
+  return above;
+}
+
 /** A device and everything below it. */
 export function subtree(devices: Device[], stat: string): Set<string> {
   const found = new Set<string>([stat]);
@@ -1041,16 +1062,8 @@ export function solarElsewhere(
       at.set(solar, meter);
     }
   }
-  const parents = new Map(devices.map((d) => [d.stat_consumption, d.included_in_stat ?? null]));
-  const above = (stat: string): Set<string> => {
-    const found = new Set<string>();
-    for (let p = parents.get(stat) ?? null; p !== null && !found.has(p); p = parents.get(p) ?? null) {
-      found.add(p);
-    }
-    return found;
-  };
   // The place itself and the devices around it count the solar rightly.
-  const rightly = (place: string, stat: string) => place === stat || above(place).has(stat);
+  const rightly = (place: string, stat: string) => place === stat || devicesAbove(devices, place).includes(stat);
   const found = new Map<string, { solar: string; placedAt: string }[]>();
   for (const device of devices) {
     const stat = device.stat_consumption;

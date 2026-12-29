@@ -6166,6 +6166,140 @@ describe("hints and solar setup", () => {
       expect(freeSolar(el)).not.toBeNull();
     });
 
+    /** House > Panel > Server (with Sonos), TV in the panel; the solar at the server. */
+    function levels(hint: Record<string, unknown> = {}): Snapshot {
+      const snap = solarSnapshot();
+      snap.stats["sensor.panel"] = info("sensor.panel", "Main Panel");
+      snap.stats["sensor.house"] = info("sensor.house", "House");
+      const [server, sonos, tv] = snap.prefs.device_consumption;
+      snap.prefs.device_consumption = [
+        { stat_consumption: "sensor.house" },
+        { stat_consumption: "sensor.panel", included_in_stat: "sensor.house", name: "Panel" },
+        { ...server, included_in_stat: "sensor.panel" },
+        sonos,
+        { ...tv, included_in_stat: "sensor.panel" },
+      ];
+      snap.solar_places = { "sensor.solar": "sensor.server" };
+      snap.hints = ["sensor.panel", "sensor.house"].map((stat) => ({
+        code: "solar_above",
+        stat,
+        kind: "electricity",
+        data: { solar: "sensor.solar", also: [], placed_at: "sensor.server", verdict: "needs", why: "fed_in", ...hint },
+      }));
+      return snap;
+    }
+
+    it("hints at the meters above a placed solar and opens the setup there", async () => {
+      const mock = placeMock(levels());
+      const el = await mount(mock);
+      expect(node(el, "sensor.house").querySelector(".hint-mark")).not.toBeNull();
+      node(el, "sensor.panel").click();
+      await settle(el);
+      const line = details(el).querySelector<HTMLElement>('[data-code="solar_above"]')!;
+      expect(line.textContent!.replace(/\s+/g, " ")).toContain(
+        "Roof solar feeds in at Server & co, below this meter, but this meter does not count it.",
+      );
+      expect(line.querySelector<HTMLAnchorElement>("a.readme")!.href).toMatch(/#the-meters-above-the-circuit$/);
+      detailButton(el, "Set up a gross meter")!.click();
+      await settle(el);
+      expect(lastCall(mock, "energy_flow_mapper/solar_setup_preview")).toMatchObject({
+        stat: "sensor.panel",
+        solar: "sensor.solar",
+      });
+      expect(dialogEl(el).querySelector(".solar-inner-place")!.textContent).toContain("Roof solar is placed at Server & co");
+    });
+
+    it("an unclear meter above gets a softer hint, with the other solars", async () => {
+      const el = await mount(placeMock(levels({ verdict: "unclear", why: "unknown", also: ["sensor.balcony"] })));
+      node(el, "sensor.panel").click();
+      await settle(el);
+      const text = details(el).querySelector('[data-code="solar_above"]')!.textContent!.replace(/\s+/g, " ");
+      expect(text).toContain("it is not clear whether this meter counts it");
+      expect(text).toContain("It also misses:");
+    });
+
+    it("a circuit that measurably misses the solar placed at it gets its own words", async () => {
+      const snap = levels();
+      snap.hints = [{ ...snap.hints![0], stat: "sensor.server" }];
+      const el = await mount(placeMock(snap));
+      node(el, "sensor.server").click();
+      await settle(el);
+      expect(details(el).querySelector('[data-code="solar_above"]')!.textContent).toContain("Roof solar is placed here as if");
+      expect(detailButton(el, "Set up a gross meter")).toBeDefined();
+    });
+
+    it("the hint follows the draft: gone where the circuit is no longer below", async () => {
+      const el = await mount(placeMock(levels()));
+      el._change({ type: "move", stat: "sensor.server", parent: "sensor.house" });
+      await settle(el);
+      expect(node(el, "sensor.panel").querySelector(".hint-mark")).toBeNull();
+      expect(node(el, "sensor.house").querySelector(".hint-mark")).not.toBeNull();
+      el._change({ type: "remove", stat: "sensor.server" });
+      await settle(el);
+      expect(node(el, "sensor.house").querySelector(".hint-mark")).toBeNull();
+    });
+
+    it("asks for the hints again once a solar is placed, only for the same settings", async () => {
+      const snap = levels();
+      const { hints } = snap;
+      snap.solar_places = {};
+      snap.hints = [];
+      snap.solar_counted = { "sensor.server": ["sensor.solar"] };
+      const mock = placeMock(snap);
+      const el = await mount(mock);
+      mock.responses["energy_flow_mapper/get"] = { ...snap, hints };
+      drag(freeSolar(el)!, node(el, "sensor.server"));
+      await settle(el);
+      expect(node(el, "sensor.panel").querySelector(".hint-mark")).not.toBeNull();
+      // Changed elsewhere meanwhile: nothing is taken over silently.
+      mock.responses["energy_flow_mapper/get"] = { ...snap, hash: "other", hints: [] };
+      await el._placeSolar("sensor.solar", "sensor.server");
+      await settle(el);
+      expect(el._snapshot!.hash).toBe("hash-1");
+      expect(node(el, "sensor.panel").querySelector(".hint-mark")).not.toBeNull();
+    });
+
+    it("replaces all meters in one step, each with its children, name and group", async () => {
+      const snap = levels();
+      snap.groups = {
+        electricity: [{ id: "g1", name: "Media", group: null, parent: "sensor.panel", members: ["sensor.server", "sensor.tv"] }],
+      };
+      const mock = placeMock(snap);
+      mock.responses["energy_flow_mapper/create_solar_setup"] = {
+        entity_id: "sensor.server_gross",
+        stat_rate: "sensor.server_gp",
+        above: [
+          { stat: "sensor.panel", entity_id: "sensor.panel_gross", stat_rate: "sensor.panel_gp" },
+          { stat: "sensor.house", entity_id: "sensor.house_gross", stat_rate: "sensor.house_gp" },
+        ],
+      };
+      const el = await mount(mock);
+      el._openSolarSetup("sensor.server");
+      await settle(el);
+      dialogButton(el, "Set up")!.click();
+      await settle(el);
+      const parents = Object.fromEntries(
+        el.draftOf("electricity").map((d) => [d.stat_consumption, [d.included_in_stat ?? null, d.stat_rate ?? null, d.name]]),
+      );
+      expect(parents).toEqual({
+        "sensor.house_gross": [null, "sensor.house_gp", undefined],
+        "sensor.panel_gross": ["sensor.house_gross", "sensor.panel_gp", "Panel"],
+        "sensor.server_gross": ["sensor.panel_gross", "sensor.server_gp", undefined],
+        "sensor.sonos": ["sensor.server_gross", "sensor.sonos_power", undefined],
+        "sensor.tv": ["sensor.panel_gross", null, "TV"],
+      });
+      expect(el.groupsOf("electricity")).toEqual([
+        { id: "g1", name: "Media", group: null, parent: "sensor.panel_gross", members: ["sensor.tv", "sensor.server_gross"] },
+      ]);
+      expect(el._toast).toContain("they take the places of Server & co, Panel, House in the draft");
+      // One step back brings all of them back.
+      el._undoChange();
+      await settle(el);
+      expect(el.draftOf("electricity").map((d) => d.stat_consumption)).toEqual(
+        snap.prefs.device_consumption.map((d) => d.stat_consumption),
+      );
+    });
+
     it("warns at a meter that still counts a solar placed elsewhere", async () => {
       const snap = solarSnapshot();
       snap.solar_places = { "sensor.solar": "sensor.server" };
@@ -6904,6 +7038,7 @@ describe("safety-net hints and list polish", () => {
     gross_off_input: "If an input was reset or replaced",
     gross_unknown: "Gaps in a gross meter",
     solar_term: "Solar term differs",
+    solar_above: "The meters above the circuit",
   };
 
   function dialogEl(el: EnergyFlowMapperPanel): HTMLDialogElement {

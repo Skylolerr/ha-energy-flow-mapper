@@ -28,6 +28,7 @@ import {
   homeUntracked,
   freeSolars,
   solarDrop,
+  devicesAbove,
   solarElsewhere,
   solarPlaces,
   SOLAR_AT_HOME,
@@ -1329,6 +1330,18 @@ export class EnergyFlowMapperPanel extends LitElement {
       return (
         this._hasSolar() &&
         freeSolars(this.draftSources, this.draftOf("electricity"), inCircuits).some((solar) => !counted.has(solar))
+      );
+    }
+    if (hint.code === "solar_above") {
+      // The solar still feeds in at or below this meter, and the meter misses it.
+      const solar = String(hint.data?.solar);
+      const at = this._places[solar];
+      const devices = this.draftOf("electricity");
+      return (
+        at !== undefined &&
+        this._setupSolars().includes(solar) &&
+        devices.some((d) => d.stat_consumption === at) &&
+        (at === hint.stat || devicesAbove(devices, at).includes(hint.stat))
       );
     }
     if (signFixedByPower(hint)) {
@@ -2822,7 +2835,8 @@ export class EnergyFlowMapperPanel extends LitElement {
   /**
    * The changes of `_replace` in the list `deviceKind` (default: the tab's),
    * with the new meter in the group `groupOf`; `groupMoves` (a sum's nested
-   * groups) move along with the groups below the old meter. Nothing for an
+   * groups) move along with the groups below the old meter. The last argument
+   * is the list the steps start from (default: the draft). Nothing for an
    * unknown device. `newStat` must not be in the draft yet.
    */
   private _replaceSteps(
@@ -2832,13 +2846,14 @@ export class EnergyFlowMapperPanel extends LitElement {
     groupOf: string | null,
     groupMoves: Change[] = [],
     deviceKind: DeviceKind = this._deviceKind(),
+    { devices, groups }: { devices: Device[]; groups: Group[] } = this._draftState(deviceKind),
   ): Change[] {
     const kind = kindField(deviceKind);
-    const changes = replaceChanges(this.draftOf(deviceKind), groupOf, oldStat, newStat, { kind: deviceKind, newRate });
+    const changes = replaceChanges(devices, groupOf, oldStat, newStat, { kind: deviceKind, newRate });
     if (changes.length === 0) {
       return [];
     }
-    const below = this.groupsOf(deviceKind)
+    const below = groups
       .filter((g) => g.parent === oldStat && g.group === null)
       .map((g) => ({ type: "move_group" as const, id: g.id, parent: newStat, ...kind }));
     // Before the device moves, which would take the children out of their groups.
@@ -2899,31 +2914,48 @@ export class EnergyFlowMapperPanel extends LitElement {
    * on, whichever tab shows now.
    */
   private async _onSolarCreated(dialog: SolarDialog, detail: SolarCreatedDetail): Promise<void> {
-    const { stat, entity_id, stat_rate, name, old } = detail;
+    const { stat, entity_id, name, old, above } = detail;
     // The setup is only offered on the electricity tab; the tab cannot
     // change while its dialog is open.
     const deviceKind: DeviceKind = "electricity";
     this._busy = true;
+    const oldNames = [old, ...above.map((made) => this._name(made.stat, this.draftOf(deviceKind)))];
     try {
       const open = this._dialog;
       if (open === dialog || (open?.kind === "solar" && open.stat === stat)) {
         this._dialog = null;
       }
       await this._load();
-      const groupOf = this.groupsOf(deviceKind).find((g) => g.members.includes(stat))?.id ?? null;
-      const changes = this._replaceSteps(stat, entity_id, stat_rate, groupOf, [], deviceKind);
+      // One step for all meters: each replacement starts from the one before.
+      let state = this._draftState(deviceKind);
+      const changes: Change[] = [];
+      const replaced: string[] = [];
+      for (const made of [detail, ...above]) {
+        const groupOf = state.groups.find((g) => g.members.includes(made.stat))?.id ?? null;
+        const steps = this._replaceSteps(made.stat, made.entity_id, made.stat_rate, groupOf, [], deviceKind, state);
+        if (steps.length) {
+          state = applyAllChanges(state.devices, state.groups, steps, deviceKind);
+          changes.push(...steps);
+          replaced.push(made.stat);
+        }
+      }
       if (changes.length) {
         // A dialog of the replaced device would leave a change on a removed one.
-        if (this._dialogOf(stat)) {
+        if (replaced.some((gone) => this._dialogOf(gone))) {
           this._close();
         }
         this._changeAll(changes);
-        if (this._tab === deviceKind) {
+        if (this._tab === deviceKind && replaced.includes(stat)) {
           this._selected = entity_id;
         }
       }
       // The device may have left the draft meanwhile: then the meter is only created.
-      this._showToast(this._t(changes.length ? "solar_setup_done" : "solar_setup_created_only", { name, old }));
+      const all = replaced.length === above.length + 1;
+      this._showToast(
+        all && above.length
+          ? this._t("solar_setup_done_above", { names: oldNames.join(", ") })
+          : this._t(all ? "solar_setup_done" : "solar_setup_created_only", { name, old }),
+      );
     } catch (err) {
       await this._handleError(err);
     } finally {
@@ -3260,8 +3292,26 @@ export class EnergyFlowMapperPanel extends LitElement {
             ? this._t("solar_block_at_home", { solar: this._solarName(solar) })
             : this._t("solar_block_placed", { solar: this._solarName(solar), device: this._name(stat) }),
       );
+      await this._refreshHints();
     } catch (err) {
       this._showToast(errorText(this.hass, err));
+    }
+  }
+
+  /**
+   * The hints of the meters above a solar depend on its place: fetch them
+   * again. Only the hints, and only for the same settings, so a change made
+   * elsewhere is still noticed when the draft is saved. Without an answer the
+   * hints stay as they are.
+   */
+  private async _refreshHints(): Promise<void> {
+    try {
+      const fresh = await this.hass!.callWS<Snapshot>({ type: `${DOMAIN}/get` });
+      if (this._snapshot && fresh.hash === this._snapshot.hash) {
+        this._snapshot = { ...this._snapshot, hints: fresh.hints };
+      }
+    } catch {
+      // The next load brings them.
     }
   }
 
@@ -4702,7 +4752,10 @@ export class EnergyFlowMapperPanel extends LitElement {
                 ${issues.map(
                   (i) => html`<li class=${i.severity}>
                     ${this._issueText(i)}
-                    ${i.code === "children_exceed_parent" && this._offersSolarSetup(stat)
+                    ${i.code === "children_exceed_parent" &&
+                    this._offersSolarSetup(stat) &&
+                    // Known by its hint below, with the solar's name.
+                    !this._hintsFor(stat).some((hint) => hint.code === "solar_above")
                       ? html`<p class="hint children-solar">${this._t("hint_children_solar")}</p>
                           <button class="link" @click=${() => this._openSolarSetup(stat)}>
                             ${this._t("solar_setup")}
@@ -4806,6 +4859,15 @@ export class EnergyFlowMapperPanel extends LitElement {
       case "returned_energy":
         return this._offersSolarSetup(hint.stat)
           ? html`<button class="primary" @click=${() => this._openSolarSetup(hint.stat)}>${this._t("solar_setup")}</button>`
+          : nothing;
+      case "solar_above":
+        return this._offersSolarSetup(hint.stat)
+          ? html`<button
+              class="primary"
+              @click=${() => this._openSolarSetup(hint.stat, String(hint.data?.solar))}
+            >
+              ${this._t("hint_solar_above_setup")}
+            </button>`
           : nothing;
       case "solar_elsewhere":
         return html`<button class="primary" @click=${() => (this._dialog = { kind: "replace", stat: hint.stat })}>
@@ -5586,7 +5648,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       deviceName: this._name(dialog.stat, this.draft),
       solars: this._setupSolars(),
       busy: this._busy,
-      name: (stat) => this._name(stat),
+      name: (stat) => this._name(stat, this.draft),
       sensorName: (entityId) => this._sensorName(entityId),
       // The setup plans on the draft, so a device or solar only there works too.
       draft: () =>
@@ -5595,6 +5657,12 @@ export class EnergyFlowMapperPanel extends LitElement {
       reload: () => this._load(),
       canPlace: (solar) => this._solarDrop(solar, dialog.stat) !== null,
       placeHere: dialog.place === true,
+      innerPlace: (solar) => {
+        const at = this._places[solar];
+        return at !== undefined && dialog.place !== true && devicesAbove(this.draft, at).includes(dialog.stat)
+          ? this._name(at, this.draft)
+          : null;
+      },
     };
     return html`${keyed(
       dialog,
@@ -6981,8 +7049,32 @@ export class EnergyFlowMapperPanel extends LitElement {
       min-width: 0;
       box-sizing: border-box;
     }
-    .solar-live {
+    .solar-live,
+    .solar-above-live {
       font-weight: 500;
+    }
+    .solar-above-row {
+      margin: 0 0 12px;
+      padding: 8px 12px;
+      border: 1px solid var(--divider-color, #ddd);
+      border-radius: 8px;
+    }
+    .solar-above-row label.check,
+    .solar-above-row p {
+      margin: 0 0 4px;
+    }
+    .solar-above-row label.check {
+      font-weight: 500;
+    }
+    .solar-above-why.unclear {
+      color: var(--warning-color, #ffa600);
+    }
+    .solar-above-check summary {
+      cursor: pointer;
+      font-weight: 500;
+    }
+    .solar-above-check li {
+      margin-bottom: 4px;
     }
     .solar-why {
       margin-right: auto;

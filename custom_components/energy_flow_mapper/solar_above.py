@@ -447,10 +447,8 @@ async def async_judge(
         {s: at for s, at in given.placed.items() if s in solars and at in stats},
         counts,
     )
-    places = set(tree.placed.values())
     order = tree.to_judge()
-    outer = {stat for place in places for stat in tree.above(place)}
-    if not outer.intersection(order):
+    if not order or order == [given.net]:
         return Judged([], tree)
     ids = set(tree.solar_powers.values()) | {
         power
@@ -479,9 +477,16 @@ async def async_judge(
                 Verdict.COUNTS: True,
                 Verdict.UNCLEAR: None,
             }[verdict]
-        if stat in outer and verdict is not Verdict.COUNTS:
-            at = tree.placed[missing[0]]
-            above.append(Above(stat, tuple(missing), at, verdict, why))
+        # The user placed a solar at its circuit as counted there: only a
+        # measurement says otherwise. The solars further inside come first.
+        measured = verdict is Verdict.NEEDS and why in (Why.FED_IN, Why.CHILDREN)
+        told = sorted(
+            (s for s in missing if tree.placed[s] != stat or measured),
+            key=lambda solar: tree.placed[solar] == stat,
+        )
+        if told and stat != given.net and verdict is not Verdict.COUNTS:
+            at = tree.placed[told[0]]
+            above.append(Above(stat, tuple(told), at, verdict, why))
     return Judged(above, tree)
 
 

@@ -5,6 +5,7 @@ import { errorText, formatPower, hasKey, type StringKey } from "./localize";
 import type {
   Change,
   HomeAssistant,
+  SolarAbove,
   SolarCandidate,
   SolarMethod,
   SolarMethodStatus,
@@ -27,11 +28,19 @@ export interface SolarChoices {
   periodic: Record<string, boolean>;
 }
 
+/** What the user changed about a meter above the circuit; the rest is the backend's. */
+export interface AboveChoice {
+  on?: boolean;
+  method?: SolarMethod;
+}
+
 /** What the setup hands out when it leads to a power dialog, to come back to. */
 export interface SolarSetupState {
   solar: string | null;
   choices: SolarChoices;
   names: Partial<Record<SolarRole, string>>;
+  /** Per meter above the circuit. */
+  above?: Record<string, AboveChoice>;
 }
 
 /** What the panel tells the setup about the device and the draft. */
@@ -60,6 +69,8 @@ export interface SolarSetupContext {
   canPlace?: (solar: string) => boolean;
   /** Opened from the solar block: *Set up* places the solar here, wherever it was. */
   placeHere?: boolean;
+  /** The circuit below this device where `solar` stays placed, by name, or null. */
+  innerPlace?: (solar: string) => string | null;
 }
 
 /** Detail of `created`: the gross meter and its power, and the names for the toast. */
@@ -72,6 +83,8 @@ export interface SolarCreatedDetail {
   old: string;
   /** The name of the gross meter. */
   name: string;
+  /** The meters above the circuit set up with it. */
+  above: { stat: string; entity_id: string; stat_rate: string | null }[];
 }
 
 type Translate = (key: StringKey, placeholders?: Record<string, string>) => string;
@@ -87,6 +100,10 @@ const REFUSED_WHY = new Set(["used", "not_power", "ours"]);
 
 /** Ids are unique per panel: one setup is open at a time. */
 const WHY_ID = "solar-setup-why";
+
+/** The README section about the meters above the circuit. */
+export const ABOVE_README =
+  "https://github.com/Skylolerr/ha-energy-flow-mapper#the-meters-above-the-circuit";
 
 const SPARK_WIDTH = 120;
 const SPARK_HEIGHT = 28;
@@ -163,6 +180,7 @@ export class EfmSolarSetup extends LitElement {
     _refused: { state: true },
     _notice: { state: true },
     _names: { state: true },
+    _above: { state: true },
     _busy: { state: true },
   };
 
@@ -184,6 +202,8 @@ export class EfmSolarSetup extends LitElement {
   declare _notice: string | null;
   /** The names the user typed, per helper role; the others are the defaults. */
   declare _names: Partial<Record<SolarRole, string>>;
+  /** What the user changed in the list of the meters above, per meter. */
+  declare _above: Record<string, AboveChoice>;
   /** Whether *Set up* is on its way. */
   declare _busy: boolean;
 
@@ -204,6 +224,7 @@ export class EfmSolarSetup extends LitElement {
     this._refused = null;
     this._notice = null;
     this._names = {};
+    this._above = {};
     this._busy = false;
   }
 
@@ -239,6 +260,7 @@ export class EfmSolarSetup extends LitElement {
         // Back from a power dialog: as the user left it.
         this._choices = { ...resume.choices, periodic: { ...resume.choices.periodic } };
         this._names = { ...resume.names };
+        this._above = { ...resume.above };
       }
       // The solar the user had or came with, else the only one.
       const wanted = resume?.solar ?? solar;
@@ -261,6 +283,7 @@ export class EfmSolarSetup extends LitElement {
       solar: this._solar,
       choices: { ...this._choices, periodic: { ...this._choices.periodic } },
       names: { ...this._names },
+      above: { ...this._above },
     };
   }
 
@@ -310,8 +333,29 @@ export class EfmSolarSetup extends LitElement {
       ...(returned ? { returned } : {}),
       ...(invert !== null ? { invert } : {}),
       ...(Object.keys(periodic).length ? { periodic: { ...periodic } } : {}),
+      ...(this.context.placeHere ? { place: true } : {}),
       ...(draft ? { base_hash: draft.base_hash, changes: draft.changes } : {}),
     };
+  }
+
+  /** The methods the user chose for meters above the circuit, for the preview. */
+  private _aboveMethods(): { above?: Record<string, SolarMethod> } {
+    const chosen = Object.entries(this._above).flatMap(([stat, { method }]) => (method ? [[stat, method] as const] : []));
+    return chosen.length ? { above: Object.fromEntries(chosen) } : {};
+  }
+
+  /** Whether a meter above the circuit is set up as well: the user's tick, else the backend's. */
+  private _isOn(row: SolarAbove): boolean {
+    return row.blocked === null && !!row.plan?.method && (this._above[row.stat]?.on ?? row.preselect);
+  }
+
+  /** Change the choice for a meter above; another method is checked again. */
+  private _chooseAbove(stat: string, patch: AboveChoice): void {
+    this._above = { ...this._above, [stat]: { ...this._above[stat], ...patch } };
+    if (patch.method) {
+      this._notice = null;
+      void this._loadPreview();
+    }
   }
 
   /** A refused power sensor of the draft, if the error is one. */
@@ -375,7 +419,10 @@ export class EfmSolarSetup extends LitElement {
     let methodDropped = false;
     for (;;) {
       try {
-        const preview = await hass.callWS<SolarPreview>(this._message("solar_setup_preview"));
+        const preview = await hass.callWS<SolarPreview>({
+          ...this._message("solar_setup_preview"),
+          ...this._aboveMethods(),
+        });
         if (stale()) {
           return;
         }
@@ -437,6 +484,8 @@ export class EfmSolarSetup extends LitElement {
     // Asked for here: the next update must not ask again.
     this._asked = true;
     this._preview = null;
+    // The list is about this solar.
+    this._above = {};
     this._error = null;
     this._notice = null;
     void this._loadPreview();
@@ -508,10 +557,15 @@ export class EfmSolarSetup extends LitElement {
     const stat = this.context.stat;
     const old = this.context.deviceName;
     const names = Object.fromEntries(preview.helpers.map(({ role }) => [role, this._nameOf(role, preview).trim()]));
+    const above = (preview.above ?? []).filter((row) => this._isOn(row));
     this._busy = true;
     this._notice = null;
     try {
-      const result = await hass.callWS<{ entity_id: string; stat_rate: string | null }>({
+      const result = await hass.callWS<{
+        entity_id: string;
+        stat_rate: string | null;
+        above?: SolarCreatedDetail["above"];
+      }>({
         ...this._message("create_solar_setup"),
         method: preview.method,
         drawn: preview.drawn,
@@ -519,7 +573,16 @@ export class EfmSolarSetup extends LitElement {
         invert: preview.invert,
         offset: preview.offset,
         names,
-        ...(this.context.placeHere ? { place: true } : {}),
+        ...(above.length
+          ? {
+              above: above.map(({ stat: meter, plan, why }) => ({
+                stat: meter,
+                method: plan!.method,
+                offset: plan!.offset,
+                names: this._aboveNames(meter, why),
+              })),
+            }
+          : {}),
       });
       const detail: SolarCreatedDetail = {
         stat,
@@ -527,6 +590,7 @@ export class EfmSolarSetup extends LitElement {
         stat_rate: result.stat_rate,
         old,
         name: names.energy ?? "",
+        above: result.above ?? [],
       };
       this._emit("created", detail);
     } catch (err) {
@@ -559,6 +623,22 @@ export class EfmSolarSetup extends LitElement {
     }
   }
 
+  /**
+   * The names of the helpers of a meter above, in the user's language. A gross
+   * meter of another solar is not "gross gross": it gets this solar's name.
+   */
+  private _aboveNames(stat: string, why: string): Partial<Record<SolarRole, string>> {
+    const name = this.context.name(stat);
+    if (why === "gross") {
+      const more = this.localize("solar_gross_more_name", { name, solar: this._display(this._solar ?? "") });
+      return { energy: more, power: this.localize("solar_gross_more_power_name", { name: more }) };
+    }
+    return {
+      energy: this.localize("solar_gross_name", { name }),
+      power: this.localize("solar_gross_power_name", { name }),
+    };
+  }
+
   private _t(key: string, placeholders?: Record<string, string>): string {
     return hasKey(key) ? this.localize(key, placeholders) : key;
   }
@@ -574,8 +654,14 @@ export class EfmSolarSetup extends LitElement {
   protected override render(): TemplateResult {
     const t = this.localize;
     const { deviceName: name, solars } = this.context;
+    const inner = this._solar !== null ? (this.context.innerPlace?.(this._solar) ?? null) : null;
     const head = html`<h2>${t("solar_setup_title", { name })}</h2>
-      <p class="hint">${t("solar_setup_intro")}</p>`;
+      <p class="hint">${t("solar_setup_intro")}</p>
+      ${inner !== null
+        ? html`<p class="hint solar-inner-place">
+            ${t("solar_setup_intro_inner", { solar: this.context.name(this._solar!), place: inner, name })}
+          </p>`
+        : nothing}`;
     if (solars.length === 0) {
       return html`${head}
         <p class="warning solar-no-solar">${t("solar_setup_no_solar")}</p>
@@ -686,7 +772,122 @@ export class EfmSolarSetup extends LitElement {
               })}
             </p>
             ${this._renderBlockedAction(preview, blocked)}`
-        : this._renderHelpers(preview)}`;
+        : html`${this._renderHelpers(preview)} ${this._renderAbove(preview)}`}`;
+  }
+
+  /**
+   * The meters above the circuit that miss the solar too: a tick each, what
+   * it shows now and would show, what its devices use, and why it is (not)
+   * ticked; then what to check. Nothing without such a meter.
+   */
+  private _renderAbove(preview: SolarPreview): TemplateResult | typeof nothing {
+    const t = this.localize;
+    const rows = preview.above ?? [];
+    if (rows.length === 0) {
+      return nothing;
+    }
+    const solar = this._display(this._solar ?? "");
+    const history = rows.some((row) => this._isOn(row) && row.plan?.method === "power");
+    return html`<section class="solar-above" aria-labelledby="solar-above-title">
+      <h3 id="solar-above-title">${t("solar_above_title")}</h3>
+      <p class="hint">${t("solar_above_intro", { name: this.context.deviceName, solar })}</p>
+      ${rows.map((row) => this._renderAboveRow(row, solar))}
+      ${history ? html`<p class="hint solar-above-history">${t("solar_above_history")}</p>` : nothing}
+      <details class="solar-above-check" ?open=${rows.some((row) => row.verdict === "unclear")}>
+        <summary>${t("solar_above_check")}</summary>
+        <ul>
+          <li>${t("solar_above_check_value")}</li>
+          <li>${t("solar_above_check_sun", { solar })}</li>
+          <li>${t("solar_above_check_counts")}</li>
+          <li>${t("solar_above_check_saved")}</li>
+          <li>${t("solar_above_check_keep")}</li>
+        </ul>
+        <a class="readme" href=${ABOVE_README} target="_blank" rel="noreferrer">${t("hint_readme")}</a>
+      </details>
+    </section>`;
+  }
+
+  private _renderAboveRow(row: SolarAbove, solar: string): TemplateResult {
+    const t = this.localize;
+    const { stat, plan } = row;
+    const name = this.context.name(stat);
+    const on = this._isOn(row);
+    const watts = (value: number) => formatPower(this.hass, value);
+    const live = plan?.live;
+    const methods = (plan?.methods ?? []).filter((m) => m.offered);
+    const status = plan?.methods.find((m) => m.method === plan.method);
+    return html`<div class="solar-above-row" data-stat=${stat}>
+      <label class="check">
+        <input
+          type="checkbox"
+          class="solar-above-on"
+          .checked=${on}
+          ?disabled=${row.blocked !== null || !plan?.method || this._busy}
+          @change=${(e: Event) => this._chooseAbove(stat, { on: (e.target as HTMLInputElement).checked })}
+        />
+        <span class="solar-input-name">${name}</span>
+      </label>
+      ${live && live.circuit_w !== null && live.gross_w !== null
+        ? html`<p class="solar-above-live">
+            ${t("solar_above_live", { now: watts(live.circuit_w), then: watts(live.gross_w) })}
+            ${row.used_w !== null
+              ? t(row.used_all ? "solar_above_used" : "solar_above_used_part", { used: watts(row.used_w) })
+              : nothing}
+          </p>`
+        : nothing}
+      <p class="hint solar-above-why ${row.verdict}">
+        ${this._t(`solar_above_why_${row.why}`, { name, solar })}
+      </p>
+      ${row.also.length
+        ? html`<p class="hint solar-above-also">
+            ${t("solar_above_also", { name, solars: row.also.map((s) => this.context.name(s)).join(", ") })}
+          </p>`
+        : nothing}
+      ${methods.length > 1
+        ? html`<label class="solar-picker">
+            ${t("solar_above_method")}
+            <select
+              class="solar-above-method"
+              ?disabled=${this._busy}
+              @change=${(e: Event) =>
+                this._chooseAbove(stat, { method: (e.target as HTMLSelectElement).value as SolarMethod })}
+            >
+              ${plan?.method && methods.some((m) => m.method === plan.method)
+                ? nothing
+                : html`<option value="" disabled .selected=${true}>${t("solar_setup_choose")}</option>`}
+              ${methods.map(
+                (m) =>
+                  html`<option value=${m.method} .selected=${m.method === plan?.method}>
+                    ${this._t(`solar_method_${m.method}`)}
+                  </option>`,
+              )}
+            </select>
+          </label>`
+        : nothing}
+      ${status?.offered && !status.verified && status.reason
+        ? html`<p class="hint solar-above-status">
+            ${this._t(`reason_${status.reason}`, { device: this._device(plan!.drawn) })}
+          </p>`
+        : nothing}
+      ${plan?.power_reason && row.blocked === null
+        ? html`<p class="hint solar-above-power-not-kept">${t("solar_setup_power_not_kept", { device: name })}</p>`
+        : nothing}
+      ${row.blocked !== null
+        ? html`<p class="warning solar-above-blocked">
+            ${row.blocked === "choose_returned"
+              ? t("solar_above_blocked_returned", { name })
+              : plan === null
+                ? t("solar_above_blocked_power", { entity: this._display(row.blocked_entity ?? stat), name })
+                : this._errorText({
+                    translation_key: row.blocked,
+                    translation_placeholders: { entity_id: row.blocked_entity ?? stat },
+                  })}
+            ${t("solar_above_blocked", { name })}
+          </p>`
+        : on
+          ? nothing
+          : html`<p class="hint solar-above-off">${t("solar_above_off", { name, solar })}</p>`}
+    </div>`;
   }
 
   private _renderMethod(preview: SolarPreview, status: SolarMethodStatus): TemplateResult {

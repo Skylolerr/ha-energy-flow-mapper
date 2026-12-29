@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { hasKey, LANGUAGES, localize } from "../src/localize";
 import "../src/solar-setup";
 import type { EfmSolarSetup, SolarSetupContext } from "../src/solar-setup";
-import type { Change, HassEntity, HomeAssistant, SolarPreview, StatsEvidence } from "../src/types";
+import type { Change, HassEntity, HomeAssistant, SolarAbove, SolarPreview, StatsEvidence } from "../src/types";
 
 interface Mock {
   hass: HomeAssistant;
@@ -535,7 +535,14 @@ describe("solar setup power and offset", () => {
       names: { power: "Server & co gross power", energy: "Circuit F11 gross" },
     });
     expect(events.created).toEqual([
-      { stat: "sensor.server", entity_id: "sensor.server_gross", stat_rate: "sensor.gp", old: "Server & co", name: "Circuit F11 gross" },
+      {
+        stat: "sensor.server",
+        entity_id: "sensor.server_gross",
+        stat_rate: "sensor.gp",
+        old: "Server & co",
+        name: "Circuit F11 gross",
+        above: [],
+      },
     ]);
   });
 
@@ -1016,9 +1023,14 @@ describe("solar setup context and lifecycle", () => {
       solar: "sensor.solar",
       choices: { method: "net" as const, drawn: null, returned: null, invert: null, periodic: { "sensor.server": false } },
       names: { energy: "Kept gross" },
+      above: { "sensor.panel": { on: true, method: "power" as const } },
     };
     const { el, events } = await mount(mock, { resume: state });
-    expect(previews(mock)[0]).toMatchObject({ method: "net", periodic: { "sensor.server": false } });
+    expect(previews(mock)[0]).toMatchObject({
+      method: "net",
+      periodic: { "sensor.server": false },
+      above: { "sensor.panel": "power" },
+    });
     expect(el.querySelector<HTMLInputElement>('input.solar-name[data-role="energy"]')!.value).toBe("Kept gross");
     button(el, "Set power sensor of the solar")!.click();
     expect(events["set-solar-power"]).toEqual([{ solar: "sensor.solar", state }]);
@@ -1252,5 +1264,207 @@ describe("solar setup bug fixes", () => {
     method(el, "plug").click();
     await settle(el);
     expect(el.querySelector(".solar-blocked-action")).toBeNull();
+  });
+});
+
+describe("the meters above the circuit", () => {
+  const PREVIEW = "energy_flow_mapper/solar_setup_preview";
+  const CREATE = "energy_flow_mapper/create_solar_setup";
+
+  function row(stat: string, extra: Partial<SolarAbove> = {}, plan: Partial<SolarPreview> = {}): SolarAbove {
+    return {
+      stat,
+      verdict: "needs",
+      why: "fed_in",
+      also: [],
+      preselect: true,
+      used_w: 1311,
+      used_all: true,
+      plan: preview({
+        method: "power",
+        offset: 0,
+        live: { circuit_w: -119, solar_w: 1430, gross_w: 1311 },
+        methods: [
+          { method: "net", offered: true, verified: false, reason: "unverified_net" },
+          { method: "power", offered: true, verified: true, reason: "power_signed" },
+        ],
+        ...plan,
+      }),
+      blocked: null,
+      blocked_entity: null,
+      ...extra,
+    };
+  }
+
+  const names = (stat: string) =>
+    ({ ...NAMES, "sensor.panel": "Main Panel", "sensor.house": "House" })[stat] ?? stat;
+
+  async function list(rows: SolarAbove[], extra: Partial<SolarSetupContext> = {}, language = "en") {
+    const mock = mockHass(language);
+    mock.responses[PREVIEW] = (msg: { above?: Record<string, SolarPreview["method"]> }) =>
+      preview({
+        above: rows.map((r) => {
+          const method = msg.above?.[r.stat];
+          return method ? { ...r, plan: { ...r.plan!, method }, preselect: method === "power" } : r;
+        }),
+      });
+    mock.responses[CREATE] = (msg: { above?: { stat: string }[] }) => ({
+      entity_id: "sensor.server_gross",
+      stat_rate: null,
+      above: (msg.above ?? []).map(({ stat }) => ({ stat, entity_id: `${stat}_gross`, stat_rate: null })),
+    });
+    return { mock, ...(await mount(mock, { name: names, ...extra })) };
+  }
+
+  const rowOf = (el: EfmSolarSetup, stat: string) =>
+    el.querySelector<HTMLElement>(`.solar-above-row[data-stat="${stat}"]`)!;
+  const tick = (el: EfmSolarSetup, stat: string) => rowOf(el, stat).querySelector<HTMLInputElement>(".solar-above-on")!;
+  const flat = (node: Element) => node.textContent!.replace(/\s+/g, " ");
+
+  it("shows nothing without such a meter, also from an older answer", async () => {
+    const { el } = await list([]);
+    expect(el.querySelector(".solar-above")).toBeNull();
+    const mock = mockHass();
+    mock.responses[PREVIEW] = preview();
+    expect((await mount(mock)).el.querySelector(".solar-above")).toBeNull();
+  });
+
+  it("ticks a sure meter, shows now and new, and what to check", async () => {
+    const { el } = await list([row("sensor.panel")]);
+    expect(tick(el, "sensor.panel").checked).toBe(true);
+    const text = flat(rowOf(el, "sensor.panel"));
+    expect(text).toContain("Main Panel");
+    expect(text).toMatch(/Now -119\sW → new 1\.31\skW\./);
+    expect(text).toMatch(/The devices below it use 1\.31\skW\./);
+    expect(text).toContain("Sure: in the last 3 days its power went below 0");
+    expect(rowOf(el, "sensor.panel").querySelector(".solar-above-off")).toBeNull();
+    const section = el.querySelector(".solar-above")!;
+    expect(flat(section)).toContain("starts at 0 and has no history");
+    // Nothing open: the list is there to look at.
+    expect(section.querySelector("details")!.open).toBe(false);
+    expect(section.querySelectorAll("details li").length).toBe(5);
+    expect(section.querySelector<HTMLAnchorElement>("a.readme")!.href).toMatch(/#the-meters-above-the-circuit$/);
+  });
+
+  it("creates the ticked meters with their method, offset and names", async () => {
+    const { mock, el, events } = await list([row("sensor.panel", {}, { offset: 12 }), row("sensor.house")]);
+    tick(el, "sensor.house").click();
+    await settle(el);
+    expect(flat(rowOf(el, "sensor.house"))).toContain("Stays as it is. If it does not count Roof solar");
+    setUp(el).click();
+    await settle(el);
+    expect(last(mock, CREATE)!.above).toEqual([
+      {
+        stat: "sensor.panel",
+        method: "power",
+        offset: 12,
+        names: { energy: "Main Panel gross", power: "Main Panel gross power" },
+      },
+    ]);
+    expect(events.created).toMatchObject([
+      { stat: "sensor.server", above: [{ stat: "sensor.panel", entity_id: "sensor.panel_gross", stat_rate: null }] },
+    ]);
+  });
+
+  it("sends no list when every meter is unticked", async () => {
+    const { mock, el } = await list([row("sensor.panel")]);
+    tick(el, "sensor.panel").click();
+    await settle(el);
+    setUp(el).click();
+    await settle(el);
+    expect(last(mock, CREATE)).not.toHaveProperty("above");
+  });
+
+  it("does not tick an unclear meter, says why and opens what to check", async () => {
+    const { mock, el } = await list([row("sensor.panel", { verdict: "unclear", why: "unknown", preselect: false })], {}, "de");
+    expect(tick(el, "sensor.panel").checked).toBe(false);
+    expect(flat(rowOf(el, "sensor.panel"))).toContain("Nicht sicher: Die letzten 3 Tage zeigen nicht");
+    expect(el.querySelector<HTMLDetailsElement>(".solar-above details")!.open).toBe(true);
+    // The user knows better.
+    tick(el, "sensor.panel").click();
+    await settle(el);
+    setUp(el).click();
+    await settle(el);
+    expect(last(mock, CREATE)!.above).toMatchObject([{ stat: "sensor.panel", method: "power" }]);
+  });
+
+  it("another method is checked again and keeps the user's tick", async () => {
+    const { mock, el } = await list([row("sensor.panel")]);
+    const select = rowOf(el, "sensor.panel").querySelector<HTMLSelectElement>("select")!;
+    expect([...select.options].map((o) => o.value)).toEqual(["net", "power"]);
+    select.value = "net";
+    select.dispatchEvent(new Event("change"));
+    await settle(el);
+    expect(previews(mock).at(-1)).toMatchObject({ above: { "sensor.panel": "net" } });
+    // Not verified: no longer ticked by itself, and it says so.
+    expect(tick(el, "sensor.panel").checked).toBe(false);
+    expect(flat(rowOf(el, "sensor.panel"))).toContain("not verified");
+    tick(el, "sensor.panel").click();
+    await settle(el);
+    expect(tick(el, "sensor.panel").checked).toBe(true);
+  });
+
+  it("a meter that cannot be set up stays out, with the reason", async () => {
+    const { mock, el } = await list([
+      row("sensor.panel", { preselect: false, blocked: "daily_without_power" }),
+      row("sensor.house", { preselect: false, plan: null, blocked: "not_offered", blocked_entity: "sensor.x", used_w: null }),
+    ]);
+    for (const stat of ["sensor.panel", "sensor.house"]) {
+      expect(tick(el, stat).disabled).toBe(true);
+      expect(flat(rowOf(el, stat))).toContain("the rest can be set up");
+      expect(rowOf(el, stat).querySelector(".solar-above-off")).toBeNull();
+    }
+    expect(setUp(el).disabled).toBe(false);
+    setUp(el).click();
+    await settle(el);
+    expect(last(mock, CREATE)).not.toHaveProperty("above");
+  });
+
+  it("names other solars the meter misses, and a part of the devices", async () => {
+    const { el } = await list([row("sensor.panel", { also: ["sensor.balcony"], used_all: false })]);
+    const text = flat(rowOf(el, "sensor.panel"));
+    expect(text).toContain("Main Panel also misses Balcony solar");
+    expect(text).toContain("at least");
+  });
+
+  it("says what is missing in words that fit the list", async () => {
+    const { el } = await list([
+      row("sensor.panel", { preselect: false, blocked: "choose_returned" }),
+      row("sensor.house", { preselect: false, plan: null, blocked: "not_offered", blocked_entity: "sensor.server_power" }),
+    ]);
+    expect(flat(rowOf(el, "sensor.panel"))).toContain("chosen in the setup of Main Panel itself");
+    expect(flat(rowOf(el, "sensor.house"))).toContain("Server power, the power sensor of House in your draft, cannot be used");
+    const lost = await list([row("sensor.panel", {}, { method: "em", power_reason: "no_gross_power_unsigned" })]);
+    expect(flat(rowOf(lost.el, "sensor.panel"))).toContain("The current power of Main Panel is not kept");
+  });
+
+  it("names a gross meter of another solar after both", async () => {
+    const { mock, el } = await list([row("sensor.panel", { why: "gross" })]);
+    setUp(el).click();
+    await settle(el);
+    expect(last(mock, CREATE)!.above).toMatchObject([
+      { names: { energy: "Main Panel + Roof solar", power: "Main Panel + Roof solar, power" } },
+    ]);
+  });
+
+  it("another solar starts the list afresh", async () => {
+    const { mock, el } = await list([row("sensor.panel")], { solars: ["sensor.solar", "sensor.balcony"], solar: "sensor.solar" });
+    tick(el, "sensor.panel").click();
+    await settle(el);
+    el.querySelector<HTMLInputElement>('input[name="solar-source"][value="sensor.balcony"]')!.click();
+    await settle(el);
+    expect(previews(mock).at(-1)).toMatchObject({ solar: "sensor.balcony" });
+    expect(tick(el, "sensor.panel").checked).toBe(true);
+  });
+
+  it("asks for the preview with the place, and says where the solar stays", async () => {
+    const { mock, el } = await list([], { placeHere: true });
+    expect(previews(mock)[0]).toMatchObject({ place: true });
+    expect(el.querySelector(".solar-inner-place")).toBeNull();
+    const inner = await list([], { innerPlace: () => "Shop Panel" });
+    expect(previews(inner.mock)[0]).not.toHaveProperty("place");
+    expect(flat(inner.el.querySelector(".solar-inner-place")!)).toContain(
+      "Roof solar is placed at Shop Panel, below Server & co, and stays there.",
+    );
   });
 });
