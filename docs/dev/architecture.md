@@ -284,22 +284,28 @@ each placed solar, the devices from its place outwards (`devices_above`, mirrore
 
 1. **Composition:** a meter whose inputs hold the solar counts it (`counted_solars`). No
    statistics are read when that settles every meter.
-2. **`judge`** on the hourly mean/min of the last `JUDGE_DAYS` days, the innermost meter
-   first, so an outer one knows whether its child counts the solar: below 0 with sun →
-   `needs`/`fed_in`; compared with the children, the difference with sun equals the one at
-   night → `counts`, or does so only with the solar added → `needs`/`children`; neither →
-   `unclear`/`mismatch`.
-3. Without an answer, a gross meter of ours without this solar (`gross`) and a known EM or
-   plug (`device`) need it; anything else is `unclear`/`unknown`.
+2. **`judge`** on the hourly mean of the last `JUDGE_DAYS` days, the innermost meter first,
+   so an outer one knows whether its child counts the solar: below 0 for hours, never by
+   more than the solar gives and most when that is much → `needs`/`fed_in`; compared with
+   the children, the difference with sun equals the one at night → `counts`, or does so
+   only with the solar added → `needs`/`children`; neither → `unclear`/`mismatch`. The
+   comparison needs sun on `MIN_DAYS` days (else `dark`). A solar without a row in an hour
+   gives 0 then: Home Assistant writes none for an inverter that is offline at night.
+3. A gross meter of ours without this solar (`gross`) and a known EM or plug (`device`)
+   need it, also against `counts`: a load outside the tree that runs on the solar's surplus
+   makes a net meter look as if it counted. Anything else is `unclear`/`unknown`.
 
-`counts` gives neither a row nor a hint. The setup lists the others (`above` in the
-preview, each with its own `Plan`); only a sure verdict with a method that fits is
-preselected. `create_solar_setup` takes the ticked ones, plans each again right before
+`counts` gives an unticked row and no hint, `dark` a row and no hint (it would come and go
+with the weather). The setup lists them all (`above` in the preview, each with its own
+`Plan`); only a sure verdict with a method that fits is preselected. A `needs` whose
+"From power" is not known to have a sign is ticked too: the meter is wrong now, and the
+row says what to look at. `create_solar_setup` takes the ticked ones, plans each again right before
 creating it (the solar helpers of the first are reused) and undoes everything when one
 fails. The panel replaces all of them in the draft as one step. The hint `solar_above`
 (one per meter: `solar`, `also`, `placed_at`, `verdict`, `why`) covers saved settings; at
 the solar's own place it shows only when measured, because the user said the meter counts
-the solar.
+the solar. A dismissal keeps the verdict and the solars in its `role`
+(`dismissalRole`), so another solar or a doubt that became certain shows it again.
 
 ### Sum meters
 

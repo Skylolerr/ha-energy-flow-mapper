@@ -94,6 +94,7 @@ import {
   canDismiss,
   hintEvent,
   hintReadme,
+  dismissalRole,
   hintRole,
   hintText,
   isDismissed,
@@ -1435,7 +1436,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (!this.hass || !canDismiss(hint)) {
       return;
     }
-    const role = hintRole(hint);
+    const role = dismissalRole(hint);
     try {
       const result = await this.hass.callWS<{ dismissed: DismissedHint[] }>({
         type: `${DOMAIN}/dismiss_hint`,

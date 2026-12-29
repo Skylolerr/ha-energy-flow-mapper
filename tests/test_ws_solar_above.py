@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from copy import deepcopy
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.energy_flow_mapper import solar_above
 from custom_components.energy_flow_mapper.const import DOMAIN
+from custom_components.energy_flow_mapper.device_rules import Method
 
 from .common import MockConfigEntry, WebSocketGenerator
 from .conftest import ENERGY_PREFS, _meter
@@ -206,11 +208,76 @@ async def test_preview_lists_every_meter_above(
 async def test_preview_leaves_out_meters_that_count_the_solar(
     hass: HomeAssistant, hass_ws_client: WebSocketGenerator, house: SetPowers
 ) -> None:
-    """The house's meter counts it by the comparison, the panel's does not."""
+    """The house's meter counts it by the comparison, the panel's does not.
+
+    It is listed all the same, unticked: a load that runs on the surplus and is
+    no device looks the same.
+    """
     house((PANEL, SHOP))
-    assert list(by_stat(await shown(hass_ws_client, hass))) == [PANEL]
+    result = by_stat(await shown(hass_ws_client, hass))
+    assert list(result) == [PANEL, HOUSE]
+    assert result[PANEL]["preselect"] is True
+    assert (result[HOUSE]["verdict"], result[HOUSE]["why"]) == ("counts", "children")
+    assert result[HOUSE]["preselect"] is False
     house((SHOP,))
-    assert (await shown(hass_ws_client, hass))["above"] == []
+    result = by_stat(await shown(hass_ws_client, hass))
+    assert [row["verdict"] for row in result.values()] == ["counts", "counts"]
+
+
+@pytest.mark.usefixtures("loaded_entry")
+@pytest.mark.parametrize("rule", ["em", "plug"])
+async def test_what_a_meter_is_says_more_than_a_comparison(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    house: SetPowers,
+    monkeypatch: pytest.MonkeyPatch,
+    rule: str,
+) -> None:
+    """An EM meter cannot count the solar, whatever its hours look like."""
+    house((SHOP,))
+    real = solar_above.classify_meter
+
+    def fake(hass: HomeAssistant, stat: str, *args: Any) -> Any:
+        found = real(hass, stat, *args)
+        return replace(found, method=Method(rule)) if stat == PANEL else found
+
+    monkeypatch.setattr(solar_above, "classify_meter", fake)
+    row = by_stat(await shown(hass_ws_client, hass))[PANEL]
+    assert (row["verdict"], row["why"]) == ("needs", "device")
+
+
+@pytest.mark.usefixtures("loaded_entry", "house")
+async def test_an_inverter_offline_at_night_is_no_sun(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator, rows: Rows
+) -> None:
+    """Without hours at night (unavailable) the comparison still works."""
+    rows[SOLAR_POWER] = [row for row in rows[SOLAR_POWER] if row["mean"] > 0]
+    hass.states.async_set(
+        SOLAR_POWER, "unavailable", hass.states.get(SOLAR_POWER).attributes
+    )
+    result = by_stat(await shown(hass_ws_client, hass))
+    assert [row["verdict"] for row in result.values()] == ["needs", "needs"]
+    # What the devices use now is known as well: no sun, so nothing is added.
+    assert result[PANEL]["used_all"] is True
+
+
+@pytest.mark.usefixtures("loaded_entry", "house")
+async def test_the_circuits_switch_counts_for_the_meters_above(
+    hass: HomeAssistant, hass_ws_client: WebSocketGenerator, rows: Rows
+) -> None:
+    """*Turn the circuit's power around*: the panel is compared with it turned."""
+    for row in rows[_power(SHOP)]:
+        row["mean"] = -row["mean"]
+    for stat in (PANEL, HOUSE):
+        for row in rows[_power(stat)]:
+            row["mean"] += 3000
+    rows[_power(BARN)] = [
+        {**row, "mean": row["mean"] + 3000} for row in rows[_power(BARN)]
+    ]
+    wrong = by_stat(await shown(hass_ws_client, hass, invert=False))[PANEL]
+    assert wrong["verdict"] == "unclear"
+    right = by_stat(await shown(hass_ws_client, hass, invert=True))[PANEL]
+    assert (right["verdict"], right["why"]) == ("needs", "children")
 
 
 @pytest.mark.usefixtures("loaded_entry", "house")
@@ -474,6 +541,67 @@ async def test_hint_at_a_circuit_that_does_not_count_its_solar(
     assert await hints(hass_ws_client, hass) == {}
     rows.clear()
     assert SHOP not in await hints(hass_ws_client, hass)
+
+
+async def test_no_hint_while_the_sun_is_missing(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+    house: SetPowers,
+    rows: Rows,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dark days or a busy recorder: wait, instead of a hint that comes and goes."""
+    house((SHOP,))
+    await loaded_entry.runtime_data.solar_places.async_set(SOLAR, SHOP)
+    for row in rows[SOLAR_POWER]:
+        row["mean"] = 0
+    assert await hints(hass_ws_client, hass) == {}
+    row = by_stat(await shown(hass_ws_client, hass))[PANEL]
+    assert (row["verdict"], row["why"]) == ("unclear", "dark")
+
+    async def busy(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(solar_above, "async_statistics", busy)
+    assert await hints(hass_ws_client, hass) == {}
+
+
+async def test_a_sum_with_our_gross_meter_counts_the_solar(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+    house: SetPowers,
+    rows: Rows,
+) -> None:
+    """Through our gross meter at any depth, as the setup itself looks."""
+    house()
+    first = await create(hass_ws_client, hass, stat=SHOP, method="power")
+    assert first["success"], first
+    await hass.async_block_till_done()
+    rows.clear()
+    er.async_get(hass).async_remove(PANEL)
+    hass.states.async_remove(PANEL)
+    _template(hass, PANEL, "{{ states('sensor.shop_gross') | float(0) + 1 }}")
+    await loaded_entry.runtime_data.solar_places.async_set(SOLAR, SHOP)
+    assert PANEL not in await hints(hass_ws_client, hass)
+    assert PANEL not in by_stat(await shown(hass_ws_client, hass))
+
+
+@pytest.mark.parametrize("energy_prefs", [TWO_SOLARS], indirect=True)
+async def test_a_solar_placed_at_the_meter_is_not_missed_with_the_other(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+    house: SetPowers,
+) -> None:
+    """The user said the panel counts the second solar: the hint is of the first."""
+    house()
+    places = loaded_entry.runtime_data.solar_places
+    await places.async_set(SOLAR, SHOP)
+    await places.async_set(SOLAR_2, PANEL)
+    data = (await hints(hass_ws_client, hass))[PANEL]
+    assert (data["solar"], data["also"]) == (SOLAR, [])
 
 
 async def test_hint_is_gone_where_the_solar_is_counted(

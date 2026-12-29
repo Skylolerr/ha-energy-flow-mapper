@@ -579,7 +579,7 @@ export class EfmSolarSetup extends LitElement {
                 stat: meter,
                 method: plan!.method,
                 offset: plan!.offset,
-                names: this._aboveNames(meter, why),
+                names: this._aboveNames(meter, why, plan!),
               })),
             }
           : {}),
@@ -627,13 +627,20 @@ export class EfmSolarSetup extends LitElement {
    * The names of the helpers of a meter above, in the user's language. A gross
    * meter of another solar is not "gross gross": it gets this solar's name.
    */
-  private _aboveNames(stat: string, why: string): Partial<Record<SolarRole, string>> {
+  private _aboveNames(stat: string, why: string, plan: SolarPreview): Partial<Record<SolarRole, string>> {
     const name = this.context.name(stat);
+    // Another method may need a helper of the solar that the circuit's does not.
+    const solar = Object.fromEntries(
+      (["solar_power", "solar_energy"] as const)
+        .filter((role) => plan.helpers.some((helper) => helper.role === role))
+        .map((role) => [role, this._nameOf(role, plan).trim()]),
+    );
     if (why === "gross") {
       const more = this.localize("solar_gross_more_name", { name, solar: this._display(this._solar ?? "") });
-      return { energy: more, power: this.localize("solar_gross_more_power_name", { name: more }) };
+      return { ...solar, energy: more, power: this.localize("solar_gross_more_power_name", { name: more }) };
     }
     return {
+      ...solar,
       energy: this.localize("solar_gross_name", { name }),
       power: this.localize("solar_gross_power_name", { name }),
     };
@@ -792,6 +799,9 @@ export class EfmSolarSetup extends LitElement {
       <h3 id="solar-above-title">${t("solar_above_title")}</h3>
       <p class="hint">${t("solar_above_intro", { name: this.context.deviceName, solar })}</p>
       ${rows.map((row) => this._renderAboveRow(row, solar))}
+      ${rows.some((row) => this._isOn(row))
+        ? html`<p class="hint solar-above-creates">${t("solar_above_creates")}</p>`
+        : nothing}
       ${history ? html`<p class="hint solar-above-history">${t("solar_above_history")}</p>` : nothing}
       <details class="solar-above-check" ?open=${rows.some((row) => row.verdict === "unclear")}>
         <summary>${t("solar_above_check")}</summary>
@@ -836,7 +846,7 @@ export class EfmSolarSetup extends LitElement {
           </p>`
         : nothing}
       <p class="hint solar-above-why ${row.verdict}">
-        ${this._t(`solar_above_why_${row.why}`, { name, solar })}
+        ${this._t(`solar_above_why_${row.verdict === "counts" ? "counts" : row.why}`, { name, solar })}
       </p>
       ${row.also.length
         ? html`<p class="hint solar-above-also">
@@ -866,7 +876,9 @@ export class EfmSolarSetup extends LitElement {
         : nothing}
       ${status?.offered && !status.verified && status.reason
         ? html`<p class="hint solar-above-status">
-            ${this._t(`reason_${status.reason}`, { device: this._device(plan!.drawn) })}
+            ${row.verdict === "needs" && status.reason === "unverified_power_unsigned"
+              ? t("solar_above_sign")
+              : this._t(`reason_${status.reason}`, { device: this._device(plan!.drawn) })}
           </p>`
         : nothing}
       ${plan?.power_reason && row.blocked === null
@@ -884,7 +896,7 @@ export class EfmSolarSetup extends LitElement {
                   })}
             ${t("solar_above_blocked", { name })}
           </p>`
-        : on
+        : on || row.verdict === "counts"
           ? nothing
           : html`<p class="hint solar-above-off">${t("solar_above_off", { name, solar })}</p>`}
     </div>`;

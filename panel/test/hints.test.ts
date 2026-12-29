@@ -7,6 +7,7 @@ import {
   hintRole,
   hintText,
   type HintNames,
+  dismissalRole,
   isDismissed,
   isSafetyNet,
   README_ANCHORS,
@@ -85,6 +86,19 @@ describe("isDismissed", () => {
     expect(isDismissed(hint("gross_off", { hour: "h1" }), dismissed)).toBe(true);
     expect(isDismissed(hint("gross_off", { hour: "h2" }), dismissed)).toBe(false);
     expect(isDismissed(hint("gross_off"), dismissed)).toBe(false);
+  });
+
+  it("a meter above a solar: another solar or a certain verdict shows it again", () => {
+    const above = (verdict: string, solar: string, also: string[] = []) =>
+      ({ code: "solar_above", kind: "electricity", stat: "sensor.panel", data: { verdict, solar, also } }) as Hint;
+    const kept = (h: Hint) => ({ code: h.code, kind: h.kind, stat: h.stat, role: dismissalRole(h)! });
+    const unclear = above("unclear", "sensor.a");
+    expect(isDismissed(unclear, [kept(unclear)])).toBe(true);
+    expect(isDismissed(above("needs", "sensor.a"), [kept(unclear)])).toBe(false);
+    expect(isDismissed(unclear, [kept(above("needs", "sensor.a"))])).toBe(true);
+    expect(isDismissed(above("unclear", "sensor.a", ["sensor.b"]), [kept(unclear)])).toBe(false);
+    // The order of the solars does not matter.
+    expect(isDismissed(above("needs", "sensor.b", ["sensor.a"]), [kept(above("needs", "sensor.a", ["sensor.b"]))])).toBe(true);
   });
 });
 

@@ -53,6 +53,19 @@ export function hintRole(hint: Hint): string | null {
   return typeof role === "string" ? role : null;
 }
 
+/**
+ * What a dismissal of the hint is kept for, in its `role`: the source's role,
+ * or for a meter above a solar its solars and how sure it is. So another solar
+ * shows it again, and so does a doubt that became certain.
+ */
+export function dismissalRole(hint: Hint, verdict: unknown = hint.data?.verdict): string | null {
+  if (hint.code !== "solar_above") {
+    return hintRole(hint);
+  }
+  const { solar, also } = hint.data ?? {};
+  return [verdict, ...[solar, ...(Array.isArray(also) ? also : [])].map(String).sort()].join(" ");
+}
+
 /** Whether a hint is a safety-net hint: a dismissal hides it for its event only. */
 export function isSafetyNet(hint: Hint): boolean {
   return EVENT_KEYS[hint.code] !== undefined;
@@ -107,7 +120,11 @@ export function canDismiss(hint: Hint): boolean {
  * for a safety-net hint the same event: a new step, gap or day shows again.
  */
 export function isDismissed(hint: Hint, dismissed: readonly DismissedHint[]): boolean {
-  const role = hintRole(hint);
+  const roles = [dismissalRole(hint)];
+  if (hint.code === "solar_above") {
+    // Who dismissed the certain hint does not want the doubt either.
+    roles.push(dismissalRole(hint, "needs"));
+  }
   const key = EVENT_KEYS[hint.code];
   const event = key === undefined ? undefined : hintEvent(hint)[key];
   return dismissed.some(
@@ -115,7 +132,7 @@ export function isDismissed(hint: Hint, dismissed: readonly DismissedHint[]): bo
       d.code === hint.code &&
       d.kind === hint.kind &&
       d.stat === hint.stat &&
-      (d.role ?? null) === role &&
+      roles.includes(d.role ?? null) &&
       (key === undefined || (event !== undefined && d[key] === event)),
   );
 }
@@ -191,7 +208,14 @@ export function hintText(hint: Hint, names: HintNames): string {
       return [
         data.placed_at === hint.stat
           ? t("hint_solar_here", what)
-          : t(data.verdict === "needs" ? "hint_solar_above" : "hint_solar_above_unclear", what),
+          : t(
+              data.verdict === "needs"
+                ? "hint_solar_above"
+                : data.why === "mismatch"
+                  ? "hint_solar_above_mismatch"
+                  : "hint_solar_above_unclear",
+              what,
+            ),
         ...(also.length
           ? [t("hint_solar_above_also", { solars: also.map((stat) => names.solarName(stat)).join(", ") })]
           : []),

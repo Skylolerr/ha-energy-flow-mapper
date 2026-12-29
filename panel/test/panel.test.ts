@@ -6218,6 +6218,24 @@ describe("hints and solar setup", () => {
       expect(text).toContain("It also misses:");
     });
 
+    it("a meter whose values fit neither way says to check them first", async () => {
+      const el = await mount(placeMock(levels({ verdict: "unclear", why: "mismatch" })));
+      node(el, "sensor.panel").click();
+      await settle(el);
+      expect(details(el).querySelector('[data-code="solar_above"]')!.textContent).toContain("Check that first");
+    });
+
+    it("a dismissed meter above keeps its solars and how sure it was", async () => {
+      const mock = placeMock(levels());
+      const el = await mount(mock);
+      await el._dismissHint(el._snapshot!.hints!.find((h) => h.stat === "sensor.panel")!);
+      expect(lastCall(mock, "energy_flow_mapper/dismiss_hint")).toMatchObject({
+        code: "solar_above",
+        stat: "sensor.panel",
+        role: "needs sensor.solar",
+      });
+    });
+
     it("a circuit that measurably misses the solar placed at it gets its own words", async () => {
       const snap = levels();
       snap.hints = [{ ...snap.hints![0], stat: "sensor.server" }];

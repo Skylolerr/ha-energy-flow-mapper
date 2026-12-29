@@ -486,7 +486,7 @@ def power_now(hass: HomeAssistant, entity_id: str) -> float | None:
     return _value(hass, entity_id, "power")
 
 
-def _holds_solar(
+def holds_solar(
     hass: HomeAssistant, stat: str, solar: str, solar_power: str | None
 ) -> bool:
     """Return True if the meter `stat` already counts the solar.
@@ -1162,7 +1162,7 @@ def _block_inputs(hass: HomeAssistant, plan: Plan, solar: str) -> None:
         for entity in (plan.stat, plan.drawn, plan.returned, circuit)
         if entity is not None
     ):
-        if _holds_solar(hass, entity, solar, solar_power):
+        if holds_solar(hass, entity, solar, solar_power):
             plan.block(Blocked.SOLAR_ALREADY_IN_METER, entity)
     if solar_power is not None and not _usable(hass, solar_power, "power"):
         plan.block(Blocked.UNSUPPORTED_INPUT, solar_power)
@@ -1232,7 +1232,7 @@ async def async_plan(
     if (
         circuit[1] == "paired"
         and circuit[0] is not None
-        and _holds_solar(hass, circuit[0], solar, solar_power[0])
+        and holds_solar(hass, circuit[0], solar, solar_power[0])
     ):
         # It would only feed the gross power; better none than counted twice.
         circuit = None, None

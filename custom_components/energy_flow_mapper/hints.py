@@ -82,7 +82,7 @@ from .hierarchy import (
     used_stats,
 )
 from .meter_inputs import Cache, direct_inputs
-from .solar_above import Above, counted_solars, solar_sources
+from .solar_above import Above, Verdict, Why, counted_solars, solar_sources
 from .solar_setup import GROSS_NOISE_W, KIND_GROSS_ENERGY, KIND_SOLAR_ENERGY
 from .stats_probe import (
     FALL_SHARE,
@@ -543,7 +543,12 @@ async def async_hints(
         readings = Readings(await async_returned(hass, prefs))
     watched = readings.watched
     returned = _returned_hints(hass, prefs, readings.returned)
-    above = {found.stat: found for found in readings.above}
+    # One that seems to count its solar needs nothing; without sun, wait for it.
+    above = {
+        found.stat: found
+        for found in readings.above
+        if found.verdict is not Verdict.COUNTS and found.why is not Why.DARK
+    }
     used = used_stats(prefs)
     hints: list[dict[str, Any]] = []
     for kind, key in DEVICE_KEYS.items():

@@ -7,11 +7,13 @@ what is known about each:
 
 - What a meter is made of tells it for sure: one that reads the solar
   (`counted_solars`), at any level, counts it and is never reported.
-- For any other meter the last days tell it (`judge`): a meter that went below
-  0 with the sun, or that is short of its devices by the solar, does not count
-  it; one that is its devices plus the same rest with and without sun does.
 - A device rule (a meter with import and export apart, a plug) or a gross
-  meter of ours that does not read this solar tells it as well.
+  meter of ours that does not read this solar tells that it misses it.
+- For any other meter the last days tell it (`judge`): a meter that fed in for
+  hours with the sun, or that is short of its devices by the solar, does not
+  count it. One that is its devices plus the same rest with and without sun
+  seems to: a load nobody listed that runs on the sun's surplus looks the same,
+  so the list shows it, unticked.
 
 Everything else is unclear, and the panel says so: nothing is guessed. The
 same judgement feeds the hint `solar_above` (saved settings) and the list in
@@ -29,6 +31,7 @@ from typing import Any, Final
 
 from homeassistant.core import HomeAssistant, valid_entity_id
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.util import dt as dt_util
 
 from .created_helpers import CreatedHelpers
 from .device_rules import Method, classify_meter, default_inverted, paired_power
@@ -44,11 +47,11 @@ from .hierarchy import (
     used_stats,
 )
 from .solar_setup import (
-    GROSS_NOISE_W,
     Choices,
     Plan,
     async_create,
     async_plan,
+    holds_solar,
     is_gross_helper,
     power_now,
 )
@@ -62,6 +65,7 @@ SUN_W: Final = 200.0
 NIGHT_W: Final = 20.0
 # Hours of each kind a comparison needs.
 MIN_HOURS: Final = 3
+MIN_DAYS: Final = 2
 # Two meters of the same energy differ by up to this (W, or share of it).
 METER_W: Final = 50.0
 METER_SHARE: Final = 0.05
@@ -69,6 +73,8 @@ METER_SHARE: Final = 0.05
 SOLAR_SHARE: Final = 0.25
 # Most hours: enough of them to say it of all.
 MOST: Final = 0.8
+# Nearly all hours: the odd one is a report that came late.
+FEW_ODD: Final = 0.9
 
 
 class Verdict(StrEnum):
@@ -82,7 +88,7 @@ class Verdict(StrEnum):
 class Why(StrEnum):
     """What the verdict rests on."""
 
-    # It went below 0 while the sun was shining.
+    # It was below 0 for hours while the sun was shining.
     FED_IN = "fed_in"
     # Compared with the devices below it.
     CHILDREN = "children"
@@ -92,23 +98,26 @@ class Why(StrEnum):
     GROSS = "gross"
     # The numbers fit neither way: a wrong sign, a battery, a device too many.
     MISMATCH = "mismatch"
-    # Too little to compare.
+    # Too little sun in these days, or they could not be read: wait.
+    DARK = "dark"
+    # Nothing to compare: a power is missing.
     UNKNOWN = "unknown"
 
 
 @dataclass(frozen=True)
 class Hour:
-    """One hour of a meter: mean and lowest power, its devices and the solar (W).
+    """One hour of a meter: its mean power, its devices and the solar (W).
 
     `children` is what the devices below really use, as far as known;
     `complete` is False when one of them has no value.
     """
 
     meter: float
-    low: float
     children: float | None
     solar: float | None
     complete: bool
+    # The local day, to see the sun on more than one.
+    day: int
 
 
 def _tolerance(hour: Hour) -> float:
@@ -116,19 +125,29 @@ def _tolerance(hour: Hour) -> float:
 
 
 def _fed_in(hours: Sequence[Hour]) -> bool:
-    """Return True if the meter went below 0 because of the sun.
+    """Return True if the meter was below 0 for hours because of the sun.
 
-    A battery takes it below 0 at night too; then this says nothing. Without
-    the solar's power every fall below 0 counts.
+    Hours, not moments: a computed value dips below 0 now and then. A circuit
+    gives back at most what its solar produces, and most when that is much; a
+    battery at night and a power that is turned around do neither.
     """
-    if not any(hour.low < -GROSS_NOISE_W for hour in hours):
+    out = [hour for hour in hours if hour.meter < -METER_W]
+    if len(out) < MIN_HOURS:
         return False
-    known = [hour for hour in hours if hour.solar is not None]
-    if not known:
-        return True
-    lit = min((h.low for h in known if (h.solar or 0) >= METER_W), default=0.0)
-    dark = min((h.low for h in known if (h.solar or 0) <= NIGHT_W), default=0.0)
-    return lit < -GROSS_NOISE_W and lit < 2 * min(dark, 0.0)
+    possible = [
+        hour.solar
+        for hour in out
+        if hour.solar is not None
+        and -hour.meter <= hour.solar + max(METER_W, METER_SHARE * hour.solar)
+    ]
+    if len(possible) < FEW_ODD * len(out):
+        return False
+    others = [
+        hour.solar
+        for hour in hours
+        if hour.meter >= -METER_W and hour.solar is not None and hour.solar >= SUN_W
+    ]
+    return not others or median(possible) >= median(others)
 
 
 def judge(hours: Sequence[Hour]) -> tuple[Verdict, Why]:
@@ -136,10 +155,18 @@ def judge(hours: Sequence[Hour]) -> tuple[Verdict, Why]:
 
     `base` is what the meter shows beyond its devices at night, when there is
     no solar to miss. With the sun a meter that counts the solar stays there;
-    one that does not falls below it by the solar.
+    one that does not falls below it by the solar. The sun has to shine on two
+    days, so that one odd day proves nothing.
     """
     fed_in = _fed_in(hours)
-    unknown = (Verdict.NEEDS, Why.FED_IN) if fed_in else (Verdict.UNCLEAR, Why.UNKNOWN)
+    lit = [hour for hour in hours if (hour.solar or 0.0) >= SUN_W]
+    dark = len(lit) < MIN_HOURS or len({hour.day for hour in lit}) < MIN_DAYS
+    known_solar = any(hour.solar is not None for hour in hours)
+    unknown = (
+        (Verdict.NEEDS, Why.FED_IN)
+        if fed_in
+        else (Verdict.UNCLEAR, Why.DARK if dark and known_solar else Why.UNKNOWN)
+    )
     # (beyond the devices, solar, tolerance, complete) of the hours to compare.
     known = [
         (hour.meter - hour.children, hour.solar, _tolerance(hour), hour.complete)
@@ -148,7 +175,14 @@ def judge(hours: Sequence[Hour]) -> tuple[Verdict, Why]:
     ]
     sun = [row for row in known if row[1] >= max(SUN_W, 2 * row[2])]
     night = [row for row in known if row[1] <= NIGHT_W]
-    if len(sun) < MIN_HOURS or len(night) < MIN_HOURS:
+    strengths = [solar for _, solar, *_ in sun]
+    if (
+        dark
+        or len(sun) < MIN_HOURS
+        or len(night) < MIN_HOURS
+        # A steady weak sun: a load that is off by day would look the same.
+        or max(strengths) - min(strengths) < 2 * METER_W
+    ):
         return unknown
 
     def share(rows: Sequence[tuple[float, float, float, bool]], test: Any) -> float:
@@ -170,8 +204,8 @@ def judge(hours: Sequence[Hour]) -> tuple[Verdict, Why]:
     if with_solar >= MOST and without < MOST:
         return Verdict.NEEDS, Why.FED_IN if fed_in else Why.CHILDREN
     if fed_in:
-        # A power without a sign cannot go below 0, so the sign is right.
-        return unknown
+        # Below 0, and yet its devices with the sun as at night: which is it?
+        return (Verdict.UNCLEAR, Why.MISMATCH) if without >= MOST else unknown
     if (
         without >= MOST
         and with_solar < MOST
@@ -186,10 +220,14 @@ def judge(hours: Sequence[Hour]) -> tuple[Verdict, Why]:
 
 @dataclass(frozen=True)
 class Above:
-    """A meter above a solar that does not surely count it."""
+    """A meter above a solar that is not made of it.
+
+    `verdict` "counts" is only what the comparison says: it is listed, and
+    never a hint.
+    """
 
     stat: str
-    # The solar sources (statistics) placed below it that it does not count.
+    # The solar sources (statistics) below it that this is about.
     solars: tuple[str, ...]
     # The device the first of them feeds in at.
     placed_at: str
@@ -243,6 +281,9 @@ class _Tree:
     placed: Mapping[str, str]
     # Whether a meter counts a solar by what it is made of.
     counts: Callable[[str, str], bool]
+    # The circuit being set up, and whether the user turned its power around.
+    net: str | None = None
+    invert: bool | None = None
     devices: list[dict[str, Any]] = field(init=False)
     powers: dict[str, str] = field(init=False)
     solar_powers: dict[str, str] = field(init=False)
@@ -278,6 +319,11 @@ class _Tree:
             for power in self.powers.values()
             if default_inverted(self.hass, power)
         }
+        circuit = self.powers.get(self.net or "")
+        if circuit is not None and self.invert is not None:
+            self.turned.discard(circuit)
+            if self.invert:
+                self.turned.add(circuit)
 
     def above(self, stat: str) -> list[str]:
         """Return the meters above `stat`, the nearest first, without our rests."""
@@ -309,6 +355,18 @@ class _Tree:
                 solar for solar in self.inside(stat) if not self.counts(stat, solar)
             ]
         return self._missing[stat]
+
+    def to_tell(self, stat: str) -> list[str]:
+        """Return the solars of `missing` that `stat` is judged by.
+
+        Those that feed in further inside. One placed at `stat` itself, the
+        user said it counts; only without another is that checked.
+        """
+        missing = self.missing(stat)
+        if stat == self.net:
+            return missing
+        inner = [solar for solar in missing if self.placed[solar] != stat]
+        return inner or missing
 
     def to_judge(self) -> list[str]:
         """Return the meters at and above the solars, the innermost first."""
@@ -367,29 +425,29 @@ def _hours(
         }
         for entity, found in rows.items()
     }
-    turned = power in tree.turned
+    suns = set(tree.solar_powers.values())
+    first = {entity: min(by_hour[entity], default=0.0) for entity in suns & {*by_hour}}
+    sign = -1 if power in tree.turned else 1
     powers = [tree.solar_powers.get(solar) for solar in solars]
     hours: list[Hour] = []
-    for row in rows.get(power, []):
-        if (mean := row.get("mean")) is None:
-            continue
-        low, high = row.get("min"), row.get("max")
-        extreme = high if turned else low
-        sign = -1 if turned else 1
-        start = row["start"]
+    for start, mean in by_hour.get(power, {}).items():
 
         def at(entity: str, start: float = start) -> float | None:
-            return by_hour.get(entity, {}).get(start)
+            read = by_hour.get(entity, {}).get(start)
+            # An inverter that is offline at night has no hours there: no sun.
+            if read is None and by_hour.get(entity) and entity in suns:
+                return 0.0 if start >= first[entity] else None
+            return read
 
         read = [at(entity) if entity is not None else None for entity in powers]
         used, complete = tree.used_by(stat, at)
         hours.append(
             Hour(
                 sign * mean,
-                sign * (mean if extreme is None else extreme),
                 used,
                 None if None in read else sum(value or 0.0 for value in read),
                 complete,
+                dt_util.as_local(dt_util.utc_from_timestamp(start)).toordinal(),
             )
         )
     return hours
@@ -404,7 +462,13 @@ class Judged:
 
     def used_now(self, stat: str) -> tuple[float | None, bool]:
         """Return what the devices of `stat` use now (W), and whether that is all."""
-        return self.tree.used_by(stat, lambda power: power_now(self.tree.hass, power))
+        suns = set(self.tree.solar_powers.values())
+
+        def now(power: str) -> float | None:
+            read = power_now(self.tree.hass, power)
+            return 0.0 if read is None and power in suns else read
+
+        return self.tree.used_by(stat, now)
 
 
 @dataclass(frozen=True)
@@ -416,18 +480,21 @@ class Solars:
     placed: Mapping[str, str]
     # A circuit known not to count its solar: the one being set up.
     net: str | None = None
+    # The user's switch *Turn the circuit's power around* for it.
+    invert: bool | None = None
 
 
 async def async_judge(
     hass: HomeAssistant, prefs: Prefs, helpers: CreatedHelpers, given: Solars
 ) -> Judged:
-    """Return the meters above the placed solars that do not surely count them.
+    """Return the meters above the placed solars that are not made of them.
 
     One query of hourly statistics, and none when no meter is to be judged; a
     recorder that fails leaves them unclear.
     """
     stats = {device[STAT] for device in prefs.get(KEY_DEVICES, [])}
     solars = {source[FROM] for source in solar_sources(prefs)}
+    used = used_stats(prefs)
     counted: dict[str, set[str]] = {}
 
     def counts(meter: str, solar: str) -> bool:
@@ -437,6 +504,17 @@ async def async_judge(
                 solars
                 if given.holds.is_solar(meter)
                 else counted_solars(hass, prefs, given.holds, meter)
+                | {
+                    source[FROM]
+                    for source in solar_sources(prefs)
+                    # As the setup looks: any level, also through a gross meter.
+                    if holds_solar(
+                        hass,
+                        meter,
+                        source[FROM],
+                        source.get(RATE) or paired_power(hass, source[FROM], used),
+                    )
+                }
             )
         return solar in counted[meter]
 
@@ -446,6 +524,8 @@ async def async_judge(
         helpers.rest_entities(),
         {s: at for s, at in given.placed.items() if s in solars and at in stats},
         counts,
+        given.net,
+        given.invert,
     )
     order = tree.to_judge()
     if not order or order == [given.net]:
@@ -456,37 +536,38 @@ async def async_judge(
         for device in (stat, *tree.children(stat))
         if (power := tree.powers.get(device)) is not None
     }
-    rows = (
-        await async_statistics(hass, ids, JUDGE_DAYS, HOURLY, {"mean", "min", "max"})
-        or {}
-    )
+    rows = await async_statistics(hass, ids, JUDGE_DAYS, HOURLY, {"mean"})
     above: list[Above] = []
     for stat in order:
-        missing = tree.missing(stat)
-        verdict, why = judge(_hours(tree, stat, missing, rows))
-        if verdict is Verdict.UNCLEAR and why is Why.UNKNOWN:
+        solars_in = tree.to_tell(stat)
+        if rows is None:
+            verdict, why = Verdict.UNCLEAR, Why.DARK
+        else:
+            verdict, why = judge(_hours(tree, stat, solars_in, rows))
+        if verdict is not Verdict.NEEDS and why is not Why.MISMATCH:
+            # What it is says more than hours that fit by chance.
             if is_gross_helper(hass, helpers, stat):
                 verdict, why = Verdict.NEEDS, Why.GROSS
             elif classify_meter(hass, stat, None).method in (Method.EM, Method.PLUG):
                 verdict, why = Verdict.NEEDS, Why.DEVICE
-        if stat == given.net:
-            verdict = Verdict.NEEDS
-        for solar in missing:
-            tree.counted[stat, solar] = {
-                Verdict.NEEDS: False,
-                Verdict.COUNTS: True,
-                Verdict.UNCLEAR: None,
-            }[verdict]
-        # The user placed a solar at its circuit as counted there: only a
-        # measurement says otherwise. The solars further inside come first.
+        known = {
+            Verdict.NEEDS: False,
+            Verdict.COUNTS: True,
+            Verdict.UNCLEAR: None,
+        }[verdict]
+        here = all(tree.placed[solar] == stat for solar in solars_in)
         measured = verdict is Verdict.NEEDS and why in (Why.FED_IN, Why.CHILDREN)
-        told = sorted(
-            (s for s in missing if tree.placed[s] != stat or measured),
-            key=lambda solar: tree.placed[solar] == stat,
-        )
-        if told and stat != given.net and verdict is not Verdict.COUNTS:
-            at = tree.placed[told[0]]
-            above.append(Above(stat, tuple(told), at, verdict, why))
+        for solar in tree.missing(stat):
+            if stat == given.net:
+                tree.counted[stat, solar] = False
+            elif tree.placed[solar] == stat:
+                # The user said it counts this one; only a measurement differs.
+                tree.counted[stat, solar] = not (here and measured)
+            else:
+                tree.counted[stat, solar] = known
+        if stat != given.net and (measured or not here):
+            at = tree.placed[solars_in[0]]
+            above.append(Above(stat, tuple(solars_in), at, verdict, why))
     return Judged(above, tree)
 
 
@@ -508,10 +589,11 @@ class Row:
 
     @property
     def preselect(self) -> bool:
-        """Return True if it surely needs the solar and the method surely fits.
+        """Return True if it surely misses the solar and there is a way to add it.
 
-        "From power" is sure without a power below 0 when the comparison says
-        that the solar is missing: a wrong sign would not fit.
+        "From power" also when the meter has not fed in yet, so that its power
+        is not known to have a sign: the comparison shows that it is short now,
+        and the panel says what to look at once it feeds in.
         """
         plan = self.plan
         if (
@@ -522,7 +604,8 @@ class Row:
         ):
             return False
         return plan.status(plan.method).verified or (
-            plan.method is Method.POWER and self.above.why in (Why.CHILDREN, Why.GROSS)
+            plan.method is Method.POWER
+            and self.above.why in (Why.CHILDREN, Why.GROSS, Why.DEVICE)
         )
 
     def as_dict(self, hass: HomeAssistant) -> dict[str, Any]:
@@ -571,32 +654,34 @@ async def async_rows(
         return []
     holds = SolarHolds(hass, prefs, helpers)
     judged = await async_judge(
-        hass, prefs, helpers, Solars(holds, placed, choices.stat)
+        hass, prefs, helpers, Solars(holds, placed, choices.stat, choices.invert)
     )
     found = {above.stat: above for above in judged.above}
-    rows: list[Row] = []
-    for stat in outer:
-        above = found.get(stat)
-        if above is None or choices.solar not in above.solars:
-            continue
+
+    async def row(above: Above) -> Row:
         also = tuple(solar for solar in above.solars if solar != choices.solar)
-        used = judged.used_now(stat)
+        used = judged.used_now(above.stat)
+        mine = Choices(
+            stat=above.stat, solar=choices.solar, method=methods.get(above.stat)
+        )
         try:
-            plan = await async_plan(
-                hass,
-                prefs,
-                helpers,
-                Choices(stat=stat, solar=choices.solar, method=methods.get(stat)),
-                draft.saved,
-            )
+            plan = await async_plan(hass, prefs, helpers, mine, draft.saved)
         except ServiceValidationError as err:
             # A power of the draft it cannot use: only this meter is left out.
-            entity = (err.translation_placeholders or {}).get("entity_id", stat)
+            entity = (err.translation_placeholders or {}).get("entity_id", above.stat)
             refused = (err.translation_key or "not_offered", entity)
-            rows.append(Row(above, also, None, used, refused))
-            continue
-        rows.append(Row(above, also, plan, used))
-    return rows
+            return Row(above, also, None, used, refused)
+        return Row(above, also, plan, used)
+
+    return list(
+        await asyncio.gather(
+            *(
+                row(found[stat])
+                for stat in outer
+                if stat in found and choices.solar in found[stat].solars
+            )
+        )
+    )
 
 
 @dataclass(frozen=True)

@@ -291,9 +291,9 @@ export interface SolarPreview {
  */
 export interface SolarAbove {
   stat: string;
-  /** Whether the solar must be added: known, or not. */
-  verdict: "needs" | "unclear";
-  /** What that rests on: `fed_in`, `children`, `device`, `gross`, `mismatch` or `unknown`. */
+  /** Whether the solar must be added: it must, it seems not, or not known. */
+  verdict: "needs" | "counts" | "unclear";
+  /** What that rests on: `fed_in`, `children`, `device`, `gross`, `mismatch`, `dark` or `unknown`. */
   why: string;
   /** Other solars below it that it does not count either. */
   also: string[];

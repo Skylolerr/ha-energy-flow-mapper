@@ -19,8 +19,7 @@ and Home Assistant show when they offer the update.
 - **The meters above the circuit are set up with it.** A main panel above the solar's
   circuit misses the solar as well. The setup finds these meters, shows each with its value
   now and the new one, and replaces the ticked ones in the same step. It ticks a meter only
-  when its last 3 days, or what it is made of, show for sure that it does not count the
-  solar.
+  when its last 3 days, or what it is, show for sure that it does not count the solar.
 - **A hint for existing setups.** A meter that misses a solar below it gets a hint with a
   button to the setup, also when a circuit is moved below it later. So does a circuit where
   the solar was only placed although its meter does not count it.

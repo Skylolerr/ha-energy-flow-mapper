@@ -551,12 +551,13 @@ and catch up after a gap.
    your draft, or found on the meter's device), and, when a gross power is built, the live
    check *Now: circuit … + solar … = …* with the switch *Turn the circuit's power around*
    (see [Live power](#live-power)).
-6. **Meters above this circuit:** the meters around it that miss the solar as well, each
-   with a tick (see [The meters above the circuit](#the-meters-above-the-circuit)).
-7. **What is created:** one line per helper, with a name you can change: the device's name
+6. **What is created:** one line per helper, with a name you can change: the device's name
    plus «gross» and «gross power», and the name of the solar's power sensor plus «(0 when
    offline)» and «energy».
-   *Set up* creates them right away. The gross meter then takes the device's place in your
+7. **Meters above this circuit:** the meters around it that may miss the solar as well, each
+   with a tick (see [The meters above the circuit](#the-meters-above-the-circuit)).
+
+   *Set up* creates the helpers right away. The gross meter then takes the device's place in your
    draft – with its child devices and group, and the name you gave the device, if any –
    and gets the gross power as its power sensor when there is one.
 
@@ -593,22 +594,31 @@ the shop uses its energy right there, the *Main panel* above it never sees that 
 with a gross meter for the shop alone, the shop seems to use more than the whole main
 panel, and the main panel's untracked consumption goes below 0.
 
-*Solar feeds in here…* therefore looks at every meter above the circuit and lists those
-that miss the solar, each with a tick, its value **now** and the **new** one. *Set up*
+*Solar feeds in here…* therefore lists every meter above the circuit that is not made with
+the solar, each with a tick, its value **now** and the **new** one. *Set up*
 creates the gross meters of all ticked ones in one go – all or none – and puts each in its
 old meter's place in your draft: one step to undo, and nothing changes until you save. The
 old meters are not deleted; the gross meters read them.
 
-**How it knows.** A meter that already counts the solar is not listed. It looks at
+**How it knows.** It looks at
 
-- what the meter is made of, when it is a helper (a sum or template with the solar in it);
-- its power over the last 3 days: it went below 0 while the sun was shining, so it does
-  not count the solar;
+- what the meter is made of, when it is a helper: a sum or template with the solar in it
+  counts it and is not listed;
+- what the meter is: some meters are known to count only what passes through them;
+- its power over the last 3 days: it was below 0 for hours while the sun was shining, so it
+  does not count the solar;
 - the same 3 days compared with the devices below it: with sun it is short of just what
-  the solar produces.
+  the solar produces. The sun has to shine on two of these days.
 
-Only when that is sure is the meter ticked for you. If not, it says *Not sure* and why, and
-you decide.
+| It says | Ticked | Meaning |
+| --- | --- | --- |
+| *Sure* | yes | The meter misses the solar |
+| *Probably right as it is* | no | With and without sun it shows what the devices below it use. It can look the same when something that is not in your tree, such as a car charger, uses up the solar's surplus: then tick it |
+| *Not sure* | no | Too little sun, missing power values, or values that do not fit the devices; it says which, and you decide |
+
+A sure meter that has not fed in lately also says that one thing is still open: once the
+solar produces more than is used, the meter's power must go below 0. A few meters only
+report how much flows, not in which direction; the new value would then be too high.
 
 **What to check**
 
@@ -623,7 +633,8 @@ calculated *From power* starts at 0 and has no history; the old meter keeps its 
 
 **An existing setup, or a meter you left unticked:** the meter gets a hint with *Set up a
 gross meter…*, also when a circuit with a solar is moved below another meter later. If the
-meter is right as it is, dismiss the hint. A circuit where the solar was only placed
+meter is right as it is, dismiss the hint; it comes back only for another solar or once it
+is sure. After dark days a hint may wait for the sun. A circuit where the solar was only placed
 (*My meter already counts the solar*) gets a hint too when its power shows that it does
 not count it.
 

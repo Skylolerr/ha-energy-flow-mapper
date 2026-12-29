@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from custom_components.energy_flow_mapper.solar_above import (
@@ -40,7 +42,7 @@ def hours(
             "unsigned": abs(true - solar),
             "turned": solar - true,
         }[meter]
-        found.append(Hour(value, value, load, solar, complete))
+        found.append(Hour(value, load, solar, complete, index // 24))
     return found
 
 
@@ -89,34 +91,96 @@ def test_a_battery_that_feeds_in_at_night_is_no_solar() -> None:
 
 def test_noise_at_night_does_not_hide_the_feeding_in() -> None:
     found = [
-        Hour(-25, -30, 0, 0, complete=True) if h.solar == 0 else h for h in hours("net")
+        replace(h, meter=-25.0, children=0.0) if h.solar == 0 else h
+        for h in hours("net")
     ]
     assert judge(found)[0] is Verdict.NEEDS
 
 
+def test_a_dip_below_0_is_no_feeding_in() -> None:
+    """A computed value dips below 0 now and then: the comparison stands."""
+    found = hours("gross")
+    for index in (10, 35):
+        found[index] = replace(found[index], meter=-300.0)
+    assert judge(found) == (Verdict.COUNTS, Why.CHILDREN)
+
+
+def alone(found: list[Hour]) -> list[Hour]:
+    """Return the hours of a meter whose devices have no power."""
+    return [replace(h, children=None, complete=False) for h in found]
+
+
+def test_fed_in_needs_no_devices() -> None:
+    assert judge(alone(hours("net"))) == (Verdict.NEEDS, Why.FED_IN)
+
+
+@pytest.mark.parametrize("used", [300, 900, 2500])
+def test_a_power_turned_around_is_no_feeding_in(used: float) -> None:
+    """It is below 0 at night and in the morning, not when the sun is strong."""
+    verdict, _ = judge(alone(hours("turned", used=used)))
+    assert verdict is Verdict.UNCLEAR
+
+
+def test_a_power_that_is_always_negative_is_no_feeding_in() -> None:
+    found = [replace(h, meter=-abs(h.meter)) for h in hours("gross")]
+    assert judge(alone(found))[0] is Verdict.UNCLEAR
+    assert judge(found) == (Verdict.UNCLEAR, Why.MISMATCH)
+
+
+def test_below_0_and_yet_its_devices_fits_neither_way() -> None:
+    """Three hours that look like feeding in, in a meter that counts the solar."""
+    found = hours("gross")
+    for index in (10, 11, 12):
+        found[index] = replace(found[index], meter=-300.0)
+    assert judge(found) == (Verdict.UNCLEAR, Why.MISMATCH)
+
+
+def test_one_sunny_day_is_not_enough() -> None:
+    found = hours("net", used=3000)
+    found[24:] = [replace(h, solar=0.0, meter=h.children or 0) for h in found[24:]]
+    assert judge(found) == (Verdict.UNCLEAR, Why.DARK)
+
+
+def test_a_steady_weak_sun_proves_nothing() -> None:
+    """A light that is on at night only looks like 250 W of missing solar."""
+    found = [
+        replace(
+            h,
+            solar=250.0 if h.solar else 0.0,
+            meter=(h.children or 0) + (0 if h.solar else 250),
+        )
+        for h in hours("gross")
+    ]
+    assert judge(found)[0] is Verdict.UNCLEAR
+
+
+def test_a_load_that_follows_the_sun_looks_like_counting() -> None:
+    """Why the list shows a meter that counts it, unticked, and does not hide it."""
+    found = [replace(h, meter=h.children or 0) for h in hours("net")]
+    assert judge(found) == (Verdict.COUNTS, Why.CHILDREN)
+
+
 @pytest.mark.parametrize(
-    "found",
+    ("found", "why"),
     [
-        [],
+        ([], Why.UNKNOWN),
         # Two hours of sun are too few.
-        [h for h in hours("gross") if h.solar == 0] + hours("gross")[10:12],
+        ([h for h in hours("gross") if h.solar == 0] + hours("gross")[10:12], Why.DARK),
         # No night: nothing to compare the sun with.
-        [h for h in hours("gross") if h.solar],
+        ([h for h in hours("gross") if h.solar], Why.UNKNOWN),
         # The solar has no power sensor.
-        [Hour(h.meter, h.low, h.children, None, complete=True) for h in hours("gross")],
+        ([replace(h, solar=None) for h in hours("gross")], Why.UNKNOWN),
         # No device below has a power.
-        [Hour(h.meter, h.low, None, h.solar, complete=False) for h in hours("gross")],
+        (alone(hours("gross")), Why.UNKNOWN),
         # A dark week.
-        [Hour(500, 500, 500, 40, complete=True)] * 48,
+        ([Hour(500, 500, 40, complete=True, day=i // 24) for i in range(48)], Why.DARK),
     ],
 )
-def test_too_little_to_compare_is_unclear(found: list[Hour]) -> None:
+def test_too_little_to_compare_is_unclear(found: list[Hour], why: Why) -> None:
+    assert judge(found) == (Verdict.UNCLEAR, why)
+
+
+def test_fed_in_without_the_solars_power_is_not_known() -> None:
+    """Below 0, but nobody knows whether with the sun: it may be turned around."""
+    found = [replace(h, solar=None) for h in hours("net")]
     assert judge(found) == (Verdict.UNCLEAR, Why.UNKNOWN)
-
-
-def test_fed_in_without_the_solars_power() -> None:
-    """Without the solar's power a meter below 0 is still a net meter."""
-    found = [
-        Hour(h.meter, h.low, h.children, None, complete=True) for h in hours("net")
-    ]
-    assert judge(found) == (Verdict.NEEDS, Why.FED_IN)
