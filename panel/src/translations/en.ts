@@ -78,7 +78,7 @@ export const en = {
   ok: "OK",
   close: "Close",
   news_title: "New in {version}:",
-  news_text: "Untracked consumption keeps counting when a device drops out.",
+  news_text: "“Solar feeds in here…” now also corrects the meters above the circuit.",
   news_details: "Details",
   details: "Details",
   select_hint: "Select a device to see its details.",

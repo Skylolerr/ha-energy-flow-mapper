@@ -80,7 +80,7 @@ export const it: Translations = {
   ok: "OK",
   close: "Chiudi",
   news_title: "Novità in {version}:",
-  news_text: "Il consumo non monitorato conta anche quando un dispositivo non è disponibile.",
+  news_text: "«Il solare immette qui…» ora corregge anche i contatori sopra.",
   news_details: "Dettagli",
   details: "Dettagli",
   select_hint: "Seleziona un dispositivo per vederne i dettagli.",

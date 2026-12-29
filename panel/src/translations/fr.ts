@@ -80,7 +80,7 @@ export const fr: Translations = {
   ok: "OK",
   close: "Fermer",
   news_title: "Nouveau dans {version} :",
-  news_text: "La consommation non suivie compte aussi quand un appareil est indisponible.",
+  news_text: "« Le solaire alimente ici… » corrige aussi les compteurs au-dessus.",
   news_details: "Détails",
   details: "Détails",
   select_hint: "Sélectionne un appareil pour voir ses détails.",

@@ -6,7 +6,7 @@
 const RELEASES_URL = "https://github.com/Skylolerr/ha-energy-flow-mapper/releases/tag";
 
 /** The version the line is about. */
-export const NEWS_VERSION = "0.14.1";
+export const NEWS_VERSION = "0.15.0";
 
 /** The release notes on GitHub; opened only when the user asks for them. */
 export const NEWS_URL = `${RELEASES_URL}/v${NEWS_VERSION}`;

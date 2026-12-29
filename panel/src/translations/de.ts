@@ -80,7 +80,7 @@ export const de: Translations = {
   ok: "OK",
   close: "Schliessen",
   news_title: "Neu in {version}:",
-  news_text: "Fällt ein Gerät aus, zählt «Nicht erfasst» trotzdem weiter.",
+  news_text: "«Solar speist hier ein…» korrigiert jetzt auch die Zähler oberhalb.",
   news_details: "Details",
   details: "Details",
   select_hint: "Wähle ein Gerät, um Details zu sehen.",
