@@ -1631,9 +1631,24 @@ async def create(
         shown = await preview(
             hass_ws_client,
             hass,
-            **{key: value for key, value in msg.items() if key != "names"},
+            **{
+                key: {row["stat"]: row["method"] for row in value}
+                if key == "above"
+                else value
+                for key, value in msg.items()
+                if key != "names"
+            },
         )
         msg["offset"] = shown["result"]["offset"] if shown["success"] else 0
+        offsets = {
+            row["stat"]: row["plan"]["offset"]
+            for row in (shown.get("result") or {}).get("above", [])
+            if row["plan"] is not None
+        }
+        if "above" in msg:
+            msg["above"] = [
+                {"offset": offsets.get(row["stat"], 0)} | row for row in msg["above"]
+            ]
     return await send(hass_ws_client, hass, type=f"{DOMAIN}/create_solar_setup", **msg)
 
 
@@ -1768,6 +1783,7 @@ async def test_create_em_template_state_class_total(
     assert result == {
         "entity_id": _entity_of(hass, energy.entry_id),
         "stat_rate": _entity_of(hass, power.entry_id),
+        "above": [],
     }
     helpers = loaded_entry.runtime_data.helpers
     records = helpers.records()
@@ -2230,6 +2246,7 @@ async def test_power_method_invert(
     assert response["result"] == {
         "entity_id": _entity_of(hass, integral.entry_id),
         "stat_rate": stat_rate,
+        "above": [],
     }
     records = loaded_entry.runtime_data.helpers.records()
     assert records[integral.entry_id]["kind"] == "gross_energy"

@@ -26,6 +26,7 @@ from custom_components.energy_flow_mapper.hierarchy import (
     child_pairs,
     counted_twice,
     counting_rests,
+    devices_above,
     diff,
     ha_issues,
     has_errors,
@@ -2737,3 +2738,20 @@ def test_counting_rests_first_wins() -> None:
         "q": "r_q",
     }
     assert counting_rests(data, []) == {}
+
+
+def test_devices_above() -> None:
+    """The devices a device is included in, the nearest first; a loop ends."""
+    devices = [
+        {"stat_consumption": "top"},
+        {"stat_consumption": "main", "included_in_stat": "top"},
+        {"stat_consumption": "shop", "included_in_stat": "main"},
+        {"stat_consumption": "lost", "included_in_stat": "gone"},
+        {"stat_consumption": "x", "included_in_stat": "y"},
+        {"stat_consumption": "y", "included_in_stat": "x"},
+    ]
+    assert devices_above(devices, "shop") == ["main", "top"]
+    assert devices_above(devices, "top") == []
+    assert devices_above(devices, "lost") == []
+    assert devices_above(devices, "unknown") == []
+    assert devices_above(devices, "x") == ["y"]

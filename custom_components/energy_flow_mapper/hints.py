@@ -82,6 +82,7 @@ from .hierarchy import (
     used_stats,
 )
 from .meter_inputs import Cache, direct_inputs
+from .solar_above import Above, counted_solars, solar_sources
 from .solar_setup import GROSS_NOISE_W, KIND_GROSS_ENERGY, KIND_SOLAR_ENERGY
 from .stats_probe import (
     FALL_SHARE,
@@ -111,6 +112,7 @@ class HintCode(StrEnum):
     GROSS_UNKNOWN = "gross_unknown"
     SOLAR_TERM_SHORT = "solar_term_short"
     SOLAR_TERM_HIGH = "solar_term_high"
+    SOLAR_ABOVE = "solar_above"
 
 
 class Direction(StrEnum):
@@ -330,30 +332,6 @@ def _circuit_power(
     return power if isinstance(power, str) and valid_entity_id(power) else None
 
 
-def counted_solars(
-    hass: HomeAssistant, prefs: Prefs, holds: SolarHolds, meter: str
-) -> set[str]:
-    """Return the solar sources (by statistic) the meter `meter` counts.
-
-    A meter counts a solar when what it counts (`SolarHolds.counted`: a meter
-    that holds the solar, or a gross meter of ours) reaches the solar's
-    statistic, its power (without one, its paired power) or what they are
-    made of. A meter that is the solar, or made only of it, counts none.
-    """
-    if holds.is_solar(meter):
-        return set()
-    counted = holds.counted(meter)
-    used = used_stats(prefs)
-    found: set[str] = set()
-    for source in _solars(prefs):
-        solar = set(holds.sources.get(source[FROM], ()))
-        if not source.get(RATE) and (power := paired_power(hass, source[FROM], used)):
-            solar.add(power)
-        if counted & solar:
-            found.add(source[FROM])
-    return found
-
-
 def every_solar_held(
     hass: HomeAssistant,
     prefs: Prefs,
@@ -374,7 +352,7 @@ def every_solar_held(
     }
     for device in devices:
         held |= counted_solars(hass, prefs, holds, device)
-    return all(source[FROM] in held for source in _solars(prefs))
+    return all(source[FROM] in held for source in solar_sources(prefs))
 
 
 @dataclass
@@ -485,6 +463,27 @@ def _returned_hints(
     return hints
 
 
+def _above_hint(above: Above) -> dict[str, Any]:
+    """Return the hint of a meter above a solar that does not surely count it.
+
+    One per meter: `solar` is the first solar it misses, `also` the others;
+    `verdict` "needs" or "unclear" and `why` say how sure that is.
+    """
+    solar, *also = above.solars
+    return _hint(
+        HintCode.SOLAR_ABOVE,
+        above.stat,
+        DeviceKind.ELECTRICITY,
+        {
+            "solar": solar,
+            "also": also,
+            "placed_at": above.placed_at,
+            "verdict": above.verdict,
+            "why": above.why,
+        },
+    )
+
+
 def _source_hints(
     hass: HomeAssistant,
     source: Mapping[str, Any],
@@ -542,6 +541,7 @@ async def async_hints(
         readings = Readings(await async_returned(hass, prefs))
     watched = readings.watched
     returned = _returned_hints(hass, prefs, readings.returned)
+    above = {found.stat: found for found in readings.above}
     used = used_stats(prefs)
     hints: list[dict[str, Any]] = []
     for kind, key in DEVICE_KEYS.items():
@@ -549,6 +549,8 @@ async def async_hints(
             stat = device[STAT]
             if kind is DeviceKind.ELECTRICITY and stat in returned:
                 hints.append(returned[stat])
+            if kind is DeviceKind.ELECTRICITY and stat in above:
+                hints.append(_above_hint(above[stat]))
             if (hint := _daily_hint(hass, stat, kind, daily)) is not None:
                 hints.append(hint)
             if not device.get(RATE) and (
@@ -586,6 +588,8 @@ class Readings:
     returned: Returned
     # The result of `async_watch`.
     watched: Watched = field(default_factory=Watched)
+    # The meters above the placed solars (`solar_above.async_judge`).
+    above: list[Above] = field(default_factory=list)
 
 
 @dataclass
@@ -672,21 +676,13 @@ def _gross_meters(
     return grosses
 
 
-def _solars(prefs: Prefs) -> list[Mapping[str, Any]]:
-    return [
-        source
-        for source in prefs.get(KEY_SOURCES, [])
-        if source.get("type") == "solar" and isinstance(source.get(FROM), str)
-    ]
-
-
 def _solar_sensors(hass: HomeAssistant, prefs: Prefs) -> tuple[set[str], set[str]]:
     """Return the solar sources' energy meters, and those with their powers.
 
     A solar without a power in the settings counts its paired power.
     """
     used = used_stats(prefs)
-    solars = _solars(prefs)
+    solars = solar_sources(prefs)
     meters = {source[FROM] for source in solars}
     powers = {
         source.get(RATE) or paired_power(hass, source[FROM], used) for source in solars
@@ -704,7 +700,7 @@ def _term_sources(
     term that fits no source or several is not checked; of several terms for
     one source, the first by entity ID is.
     """
-    solars = _solars(prefs)
+    solars = solar_sources(prefs)
     used = used_stats(prefs)
     terms = {term: power for gross in grosses for term, power in gross.terms.items()}
     found: dict[str, str] = {}

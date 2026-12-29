@@ -92,6 +92,7 @@ from .hierarchy import (
     build_tree,
     card_ha_issues,
     counted_twice,
+    devices_above,
     diff,
     ha_issues,
     has_errors,
@@ -117,14 +118,22 @@ from .hints import (
     async_returned,
     async_sum_members,
     async_watch,
-    counted_solars,
     meter_powers,
     meter_stats,
 )
 from .integral import async_create_integral
 from .meter_inputs import Cache, counted_inputs, hold_nothing
 from .models import EnergyFlowMapperData
-from .solar_setup import Choices, Role, async_create, async_plan
+from .solar_above import (
+    Draft,
+    Solars,
+    Step,
+    async_create_all,
+    async_judge,
+    async_rows,
+    counted_solars,
+)
+from .solar_setup import Choices, Role, async_plan
 from .stats_probe import async_probe
 from .suggestions import event_day, event_hour
 from .sum_meter import (
@@ -473,7 +482,7 @@ async def websocket_get(
     are the solar ("solar") or hold it ("holder"), as `create_sum_meter`
     judges them. `solar_places` are where the user placed each solar (solar
     statistic -> meter), `solar_counted` the solar sources each of those
-    meters counts (`hints.counted_solars`; only meters that count one).
+    meters counts (`solar_above.counted_solars`; only meters that count one).
     `hints` are the hints of devices and sources (see `hints`). `rest` is
     what the recorded rest devices are doing (`untracked_meter.rest_status`).
     """
@@ -496,13 +505,14 @@ async def websocket_get(
     # members of their sum helpers: the hints and the sum dialog need no more,
     # so free meters, power sensors and cost statistics keep `daily_reset`
     # false. The recorder queries (daily resets, returned energy counted or
-    # fed in lately, the safety net of the gross meters) run at once: a busy
-    # recorder makes the panel wait for one timeout, not three. One
+    # fed in lately, the safety net of the gross meters, the meters above the
+    # placed solars) run at once: a busy recorder makes the panel wait for one
+    # timeout, not four. One
     # `SolarHolds` judges the meters for the returned-energy hint and for
     # `solar_holds`.
     holds = SolarHolds(hass, prefs, runtime.helpers, cache)
     places = runtime.solar_places.places()
-    daily, returned, watched = await asyncio.gather(
+    daily, returned, watched, judged = await asyncio.gather(
         async_daily_resetting(
             hass,
             sorted(meter_stats(prefs) | async_sum_members(hass, prefs)),
@@ -510,6 +520,7 @@ async def websocket_get(
         ),
         async_returned(hass, prefs, holds, places),
         async_watch(hass, prefs, runtime.helpers.records(), runtime.watch_cache),
+        async_judge(hass, prefs, runtime.helpers, Solars(holds, places)),
     )
     mark_daily_reset(meters, daily)
     issues = _checked_issues(hass, prefs, cache)
@@ -555,7 +566,11 @@ async def websocket_get(
             "ignored_suggestions": runtime.suggestions.ignored(),
             "dismissed_hints": runtime.suggestions.dismissed(),
             "hints": await async_hints(
-                hass, prefs, stats, daily, Readings(returned, watched)
+                hass,
+                prefs,
+                stats,
+                daily,
+                Readings(returned, watched, judged.above),
             ),
             "inputs": counted_inputs(hass, in_answer, cache),
             "solar_holds": holds.holds(in_answer),
@@ -1050,7 +1065,12 @@ _SETUP_CHOICES: dict[Any, Any] = {
     vol.Inclusive(ATTR_CHANGES, "draft"): [CHANGE_SCHEMA],
     # The user's daily switch per input.
     vol.Optional("periodic"): {str: bool},
+    # Opened from the solar block: the solar feeds in here, also when it was
+    # placed at a circuit inside this device (moved outward).
+    vol.Optional("place", default=False): bool,
 }
+_NAMES = {vol.In([role.value for role in Role]): str}
+_OFFSET = vol.All(vol.Coerce(float), vol.Range(min=0))
 
 
 async def _async_setup_prefs(
@@ -1070,18 +1090,31 @@ async def _async_setup_prefs(
 
 def _inside(prefs: Prefs, stat: str, outer: str) -> bool:
     """Return True if the electricity device `stat` sits below `outer`."""
-    parents = {
-        device[STAT]: device.get(PARENT)
-        for device in prefs.get(DEVICE_KEYS[DeviceKind.ELECTRICITY], [])
-    }
-    seen: set[str] = set()
-    current = parents.get(stat)
-    while current is not None and current not in seen:
-        if current == outer:
-            return True
-        seen.add(current)
-        current = parents.get(current)
-    return False
+    return outer in devices_above(prefs.get(KEY_DEVICES, []), stat)
+
+
+def _keeps_place(
+    runtime: EnergyFlowMapperData, prefs: Prefs, msg: dict[str, Any]
+) -> bool:
+    """Return True if the solar stays placed at a circuit inside the device.
+
+    Its meter is gross as well, and the solar feeds in there; only the solar
+    block moves it outward (`place`).
+    """
+    placed = runtime.solar_places.places().get(msg["solar"])
+    return (
+        not msg["place"] and placed is not None and _inside(prefs, placed, msg["stat"])
+    )
+
+
+def _setup_places(
+    runtime: EnergyFlowMapperData, prefs: Prefs, msg: dict[str, Any]
+) -> dict[str, str]:
+    """Return where each solar feeds in, with the one of this setup."""
+    places = runtime.solar_places.places()
+    if not _keeps_place(runtime, prefs, msg):
+        places[msg["solar"]] = msg["stat"]
+    return places
 
 
 def _choices(msg: dict[str, Any]) -> Choices:
@@ -1101,6 +1134,8 @@ def _choices(msg: dict[str, Any]) -> Choices:
         vol.Required("type"): f"{DOMAIN}/solar_setup_preview",
         vol.Optional("method"): _METHODS,
         **_SETUP_CHOICES,
+        # The user's method per meter above the circuit.
+        vol.Optional("above", default={}): {str: _METHODS},
     }
 )
 @require_admin
@@ -1116,11 +1151,24 @@ async def websocket_solar_setup_preview(
     offset, and `blocked`: the reason the chosen method cannot be built (an
     exception key, for `blocked_entity`), or None. A sensor outside the lists
     is refused with `not_offered`.
+
+    `above` are the meters around the circuit that miss this solar as well
+    (`solar_above.Row`), each with its own plan and how sure that is.
     """
     runtime = _runtime(hass)
     prefs, saved = await _async_setup_prefs(hass, runtime, msg)
     plan = await async_plan(hass, prefs, runtime.helpers, _choices(msg), saved)
-    connection.send_result(msg["id"], plan.as_dict(hass))
+    rows = await async_rows(
+        hass,
+        Draft(prefs, saved),
+        runtime.helpers,
+        (_choices(msg), {stat: Method(m) for stat, m in msg["above"].items()}),
+        _setup_places(runtime, prefs, msg),
+    )
+    connection.send_result(
+        msg["id"],
+        {**plan.as_dict(hass), "above": [row.as_dict(hass) for row in rows]},
+    )
 
 
 @websocket_command(
@@ -1128,11 +1176,17 @@ async def websocket_solar_setup_preview(
         vol.Required("type"): f"{DOMAIN}/create_solar_setup",
         vol.Required("method"): _METHODS,
         **_SETUP_CHOICES,
-        vol.Optional("names"): {vol.In([role.value for role in Role]): str},
-        vol.Required("offset"): vol.All(vol.Coerce(float), vol.Range(min=0)),
-        # Opened from the solar block: place the solar here, also when it was
-        # placed at a circuit inside this device (moved outward).
-        vol.Optional("place", default=False): bool,
+        vol.Optional("names"): _NAMES,
+        vol.Required("offset"): _OFFSET,
+        # The meters above the circuit to set up with it.
+        vol.Optional("above", default=[]): [
+            {
+                vol.Required("stat"): str,
+                vol.Required("method"): _METHODS,
+                vol.Required("offset"): _OFFSET,
+                vol.Optional("names"): _NAMES,
+            }
+        ],
     }
 )
 @require_admin
@@ -1151,20 +1205,53 @@ async def websocket_create_solar_setup(
     run under the lock of the writes: a second setup at the same moment
     waits, then sees (and reuses) the solar term the first one made. The
     solar is placed at the new gross meter (`solar_places`).
+
+    `above` are the meters around the circuit to set up as well; each must
+    be one of them (`not_offered`). All are created or none. The result
+    names their gross meters in `above`.
     """
     runtime = _runtime(hass)
     async with runtime.lock:
         prefs, saved = await _async_setup_prefs(hass, runtime, msg)
-        plan = await async_plan(hass, prefs, runtime.helpers, _choices(msg), saved)
-        entity_id, stat_rate = await async_create(
-            hass, runtime.helpers, plan, msg.get("names", {}), msg["offset"]
+        outer = devices_above(prefs.get(KEY_DEVICES, []), msg["stat"])
+        rests = runtime.helpers.rest_entities()
+        seen: set[str] = set()
+        for row in msg["above"]:
+            if row["stat"] not in outer or row["stat"] in seen | rests:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="not_offered",
+                    translation_placeholders={"entity_id": row["stat"]},
+                )
+            seen.add(row["stat"])
+        steps = [Step(_choices(msg), msg.get("names", {}), msg["offset"])] + [
+            Step(
+                Choices(
+                    stat=row["stat"], solar=msg["solar"], method=Method(row["method"])
+                ),
+                row.get("names", {}),
+                row["offset"],
+            )
+            for row in msg["above"]
+        ]
+        (entity_id, stat_rate), *others = await async_create_all(
+            hass, runtime.helpers, Draft(prefs, saved), steps
         )
         # The solar feeds in here now, whatever opened the setup; a place at
         # a circuit inside this device stays (that meter is gross as well).
-        placed = runtime.solar_places.places().get(msg["solar"])
-        if msg["place"] or placed is None or not _inside(prefs, placed, msg["stat"]):
+        if not _keeps_place(runtime, prefs, msg):
             await runtime.solar_places.async_set(msg["solar"], entity_id)
-    connection.send_result(msg["id"], {"entity_id": entity_id, "stat_rate": stat_rate})
+    connection.send_result(
+        msg["id"],
+        {
+            "entity_id": entity_id,
+            "stat_rate": stat_rate,
+            "above": [
+                {"stat": row["stat"], "entity_id": meter, "stat_rate": power}
+                for row, (meter, power) in zip(msg["above"], others, strict=True)
+            ],
+        },
+    )
 
 
 @websocket_command(

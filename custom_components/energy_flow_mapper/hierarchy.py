@@ -252,6 +252,20 @@ def parent_map(devices: Sequence[Device]) -> dict[str, str | None]:
     return parents
 
 
+def devices_above(devices: Sequence[Device], stat: str) -> list[str]:
+    """Return the devices `stat` is included in, the nearest first.
+
+    Empty for an unknown device; a parent that is no device, or a loop, ends it.
+    """
+    parents = parent_map(devices)
+    above: list[str] = []
+    current = parents.get(stat)
+    while current in parents and current != stat and current not in above:
+        above.append(current)
+        current = parents[current]
+    return above
+
+
 def _cycle_members(parents: Mapping[str, str | None]) -> set[str]:
     """Return all statistics that are part of a cycle (including self-loops)."""
     members: set[str] = set()

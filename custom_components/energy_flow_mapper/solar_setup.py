@@ -481,6 +481,11 @@ def _value(hass: HomeAssistant, entity_id: str, kind: TemplateKind) -> float | N
     return float(state.state) * factor if factor is not None else None
 
 
+def power_now(hass: HomeAssistant, entity_id: str) -> float | None:
+    """Return the power of a sensor now in W, or None without a number."""
+    return _value(hass, entity_id, "power")
+
+
 def _holds_solar(
     hass: HomeAssistant, stat: str, solar: str, solar_power: str | None
 ) -> bool:
@@ -586,7 +591,9 @@ def _rate_sensor(hass: HomeAssistant, power: str) -> bool:
     )
 
 
-def _ours(hass: HomeAssistant, helpers: CreatedHelpers, entity_id: str) -> bool:
+def is_gross_helper(
+    hass: HomeAssistant, helpers: CreatedHelpers, entity_id: str
+) -> bool:
     """Return True for a gross energy or gross power helper of the setup."""
     entry = er.async_get(hass).async_get(entity_id)
     record = (
@@ -804,9 +811,10 @@ class _Powers:
 
     A power that differs from the saved settings comes from the draft and
     must be a power sensor not used by anything else, and none of the
-    setup's own gross helpers. A power the draft removed means no power;
-    only a device or solar that never had one gets its own device's single
-    power sensor (`paired_power`).
+    setup's own gross helpers, unless the device is the gross meter it was
+    made with (a second solar, before the first one is saved). A power the
+    draft removed means no power; only a device or solar that never had one
+    gets its own device's single power sensor (`paired_power`).
     """
 
     hass: HomeAssistant
@@ -833,11 +841,27 @@ class _Powers:
             why = WHY_USED
         elif not _rate_sensor(self.hass, power):
             why = WHY_NOT_POWER
-        elif _ours(self.hass, self.helpers, power):
+        elif is_gross_helper(
+            self.hass, self.helpers, power
+        ) and not self._own_gross_power(entry, power):
             why = WHY_OURS
         if why is not None:
             raise _not_offered(power, power=role, why=why)
         return power, "draft"
+
+    def _own_gross_power(self, entry: Mapping[str, Any], power: str) -> bool:
+        """Return True if the device is our gross meter and `power` its power."""
+        registry = er.async_get(self.hass)
+        meter = registry.async_get(str(entry.get(STAT)))
+        own = registry.async_get(power)
+        if meter is None or own is None or meter.config_entry_id is None:
+            return False
+        record = self.helpers.record(meter.config_entry_id) or {}
+        return (
+            record.get("kind") == KIND_GROSS_ENERGY
+            and own.config_entry_id is not None
+            and record.get("power") == own.config_entry_id
+        )
 
     def pair(
         self, found: tuple[str | None, str | None], energy: str, skip: set[str]
@@ -1336,8 +1360,11 @@ async def async_create(
     plan: Plan,
     names: Mapping[str, str],
     offset: float,
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None, list[str]]:
     """Create the helpers of `plan`; return the gross meter and gross power.
+
+    Also the entry IDs of all helpers made, for a request that sets up
+    several meters.
 
     `plan` must come from `async_plan` with the panel's choices; `offset` is
     the one the preview showed. Refused when the plan is blocked, the method
@@ -1422,7 +1449,7 @@ async def async_create(
         # Nobody uses them yet; a retry would meet them.
         await asyncio.shield(helpers.async_undo(hass, created))
         raise
-    return gross, stat_rate
+    return gross, stat_rate, created
 
 
 async def _async_held(
