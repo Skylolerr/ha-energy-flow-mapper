@@ -6318,6 +6318,60 @@ describe("hints and solar setup", () => {
       );
     });
 
+    /** Set up the server with the panel and the house; the settings read after it are `later`. */
+    async function setUpAll(later: (snap: Snapshot) => void, first: (snap: Snapshot) => void = () => {}) {
+      const snap = levels();
+      first(snap);
+      const mock = placeMock(snap);
+      mock.responses["energy_flow_mapper/create_solar_setup"] = {
+        entity_id: "sensor.server_gross",
+        stat_rate: "sensor.server_gp",
+        above: [
+          { stat: "sensor.panel", entity_id: "sensor.panel_gross", stat_rate: "sensor.panel_gp" },
+          { stat: "sensor.house", entity_id: "sensor.house_gross", stat_rate: "sensor.house_gp" },
+        ],
+      };
+      const el = await mount(mock);
+      el._openSolarSetup("sensor.server");
+      await settle(el);
+      const after = levels();
+      first(after);
+      later(after);
+      mock.responses["energy_flow_mapper/get"] = after;
+      dialogButton(el, "Set up")!.click();
+      await settle(el);
+      return el;
+    }
+
+    it("keeps another solar at the meter that took the place of its own, also after an undo", async () => {
+      // This one feeds in at the panel itself.
+      const el = await setUpAll(
+        () => {},
+        (snap) => {
+          snap.solar_places = { "sensor.solar": "sensor.panel" };
+        },
+      );
+      expect(placed(el)!.dataset.at).toBe("sensor.panel_gross");
+      expect(freeSolar(el)).toBeNull();
+      el._undoChange();
+      await settle(el);
+      expect(placed(el)!.dataset.at).toBe("sensor.panel");
+    });
+
+    it("says which meter could not take its place when one left the draft meanwhile", async () => {
+      const el = await setUpAll((snap) => {
+        snap.stats["sensor.house_gross"] = info("sensor.house_gross", "House gross");
+        snap.prefs.device_consumption = snap.prefs.device_consumption
+          .filter((d) => d.stat_consumption !== "sensor.house")
+          .map((d) => (d.included_in_stat === "sensor.house" ? { stat_consumption: d.stat_consumption } : d));
+      });
+      expect(el.draftOf("electricity").map((d) => d.stat_consumption)).toContain("sensor.panel_gross");
+      expect(el._toast).toBe(
+        "Gross meters created; they take the places of Server & co, Panel in the draft. Check and save. " +
+          "Gross meter “House gross” created. It could not take the place of House in the draft; put it there with “Replace with …”.",
+      );
+    });
+
     it("warns at a meter that still counts a solar placed elsewhere", async () => {
       const snap = solarSnapshot();
       snap.solar_places = { "sensor.solar": "sensor.server" };

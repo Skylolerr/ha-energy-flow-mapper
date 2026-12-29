@@ -241,6 +241,9 @@ class Above:
     placed_at: str
     verdict: Verdict
     why: Why
+    # What the meter is, whatever its hours say: a gross meter of ours, or an EM
+    # meter or plug. Either way its power goes below 0 when it feeds in.
+    kind: Why | None = None
 
 
 def solar_sources(prefs: Prefs) -> list[Mapping[str, Any]]:
@@ -552,12 +555,14 @@ async def async_judge(
             verdict, why = Verdict.UNCLEAR, Why.DARK
         else:
             verdict, why = judge(_hours(tree, stat, solars_in, rows))
-        if verdict is not Verdict.NEEDS and why is not Why.MISMATCH:
+        kind: Why | None = None
+        if is_gross_helper(hass, helpers, stat):
+            kind = Why.GROSS
+        elif classify_meter(hass, stat, None).method in (Method.EM, Method.PLUG):
+            kind = Why.DEVICE
+        if kind and verdict is not Verdict.NEEDS and why is not Why.MISMATCH:
             # What it is says more than hours that fit by chance.
-            if is_gross_helper(hass, helpers, stat):
-                verdict, why = Verdict.NEEDS, Why.GROSS
-            elif classify_meter(hass, stat, None).method in (Method.EM, Method.PLUG):
-                verdict, why = Verdict.NEEDS, Why.DEVICE
+            verdict, why = Verdict.NEEDS, kind
         known = {
             Verdict.NEEDS: False,
             Verdict.COUNTS: True,
@@ -575,7 +580,7 @@ async def async_judge(
                 tree.counted[stat, solar] = known
         if stat != given.net and (measured or not here):
             at = tree.placed[solars_in[0]]
-            above.append(Above(stat, tuple(solars_in), at, verdict, why))
+            above.append(Above(stat, tuple(solars_in), at, verdict, why, kind))
     return Judged(above, tree)
 
 
@@ -614,8 +619,7 @@ class Row:
         ):
             return False
         return plan.status(plan.method).verified or (
-            plan.method is Method.POWER
-            and (self.signed or self.above.why in (Why.GROSS, Why.DEVICE))
+            plan.method is Method.POWER and self.signed
         )
 
     def as_dict(self, hass: HomeAssistant) -> dict[str, Any]:
@@ -629,6 +633,7 @@ class Row:
             "also": list(self.also),
             "preselect": self.preselect,
             "signed": self.signed,
+            "gross": self.above.kind is Why.GROSS,
             "used_w": None if self.used[0] is None else round(self.used[0], 1),
             "used_all": self.used[1],
             "plan": plan.as_dict(hass) if plan is not None else None,
@@ -654,6 +659,7 @@ async def _async_signed(hass: HomeAssistant, judged: Judged) -> set[str]:
         above.stat: power
         for above in judged.above
         if above.why is Why.CHILDREN
+        and above.kind is None
         and (power := judged.tree.powers.get(above.stat)) is not None
     }
     if not powers:
@@ -706,7 +712,8 @@ async def async_rows(
             entity = (err.translation_placeholders or {}).get("entity_id", above.stat)
             refused = (err.translation_key or "not_offered", entity)
             return Row(above, also, None, used, refused=refused)
-        return Row(above, also, plan, used, above.stat in signed)
+        signs = above.kind is not None or above.stat in signed
+        return Row(above, also, plan, used, signs)
 
     return list(
         await asyncio.gather(

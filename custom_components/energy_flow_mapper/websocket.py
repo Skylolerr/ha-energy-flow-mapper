@@ -511,7 +511,7 @@ async def websocket_get(
     # `SolarHolds` judges the meters for the returned-energy hint and for
     # `solar_holds`.
     holds = SolarHolds(hass, prefs, runtime.helpers, cache)
-    places = runtime.solar_places.places()
+    places = runtime.solar_places.places_in(_electricity_stats(prefs))
     daily, returned, watched, judged = await asyncio.gather(
         async_daily_resetting(
             hass,
@@ -743,6 +743,7 @@ async def websocket_save(
             else None,
             summary=summarize([*diff(prefs, new), *diff_groups(groups, new_groups)]),
         )
+        await runtime.solar_places.async_follow(_electricity_stats(new))
     connection.send_result(msg["id"], result)
 
 
@@ -1088,6 +1089,11 @@ async def _async_setup_prefs(
     return prefs, current
 
 
+def _electricity_stats(prefs: Prefs) -> list[str]:
+    """Return the statistics of the electricity devices, in their order."""
+    return [device[STAT] for device in prefs.get(KEY_DEVICES, [])]
+
+
 def _inside(prefs: Prefs, stat: str, outer: str) -> bool:
     """Return True if the electricity device `stat` sits below `outer`."""
     return outer in devices_above(prefs.get(KEY_DEVICES, []), stat)
@@ -1101,7 +1107,8 @@ def _keeps_place(
     Its meter is gross as well, and the solar feeds in there; only the solar
     block moves it outward (`place`).
     """
-    placed = runtime.solar_places.places().get(msg["solar"])
+    places = runtime.solar_places.places_in(_electricity_stats(prefs))
+    placed = places.get(msg["solar"])
     return (
         not msg["place"] and placed is not None and _inside(prefs, placed, msg["stat"])
     )
@@ -1111,7 +1118,7 @@ def _setup_places(
     runtime: EnergyFlowMapperData, prefs: Prefs, msg: dict[str, Any]
 ) -> dict[str, str]:
     """Return where each solar feeds in, with the one of this setup."""
-    places = runtime.solar_places.places()
+    places = runtime.solar_places.places_in(_electricity_stats(prefs))
     if not _keeps_place(runtime, prefs, msg):
         places[msg["solar"]] = msg["stat"]
     return places
@@ -1237,6 +1244,10 @@ async def websocket_create_solar_setup(
         (entity_id, stat_rate), *others = await async_create_all(
             hass, runtime.helpers, Draft(prefs, saved), steps
         )
+        # Another solar placed at one of them moves along once it is replaced.
+        made = [entity_id, *(meter for meter, _ in others)]
+        for step, meter in zip(steps, made, strict=True):
+            runtime.solar_places.stands_in(meter, step.choices.stat)
         # The solar feeds in here now, whatever opened the setup; a place at
         # a circuit inside this device stays (that meter is gross as well).
         if not _keeps_place(runtime, prefs, msg):
@@ -1557,7 +1568,9 @@ async def websocket_card(
         # Where a solar source of the list feeds into one of its devices.
         "solar_places": {
             solar: meter
-            for solar, meter in runtime.solar_places.places().items()
+            for solar, meter in runtime.solar_places.places_in(
+                _electricity_stats(prefs)
+            ).items()
             if meter in {d[STAT] for d in devices}
             and any(
                 s.get("type") == "solar" and s.get("stat_energy_from") == solar

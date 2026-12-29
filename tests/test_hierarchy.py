@@ -28,6 +28,7 @@ from custom_components.energy_flow_mapper.hierarchy import (
     counting_rests,
     devices_above,
     diff,
+    follow_places,
     ha_issues,
     has_errors,
     home_consumption,
@@ -2738,6 +2739,22 @@ def test_counting_rests_first_wins() -> None:
         "q": "r_q",
     }
     assert counting_rests(data, []) == {}
+
+
+def test_follow_places() -> None:
+    """A place moves to the device that stands in for its meter."""
+    stands_in = {"g1": "panel", "g2": "g1", "loop": "pool", "pool": "loop"}
+    places = {"a": "panel", "b": "shop", "c": "home", "d": "g1"}
+    assert follow_places(["panel", "shop"], places, stands_in) == places
+    assert follow_places(["loop", "g2", "shop"], places, stands_in) == {
+        "a": "g2",
+        "b": "shop",
+        "c": "home",
+        "d": "g2",
+    }
+    # Undone: the panel is back, and its solar with it.
+    assert follow_places(["g1", "shop"], places, stands_in)["a"] == "g1"
+    assert follow_places([], places, stands_in) == places
 
 
 def test_devices_above() -> None:

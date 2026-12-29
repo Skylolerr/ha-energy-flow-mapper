@@ -616,8 +616,9 @@ old meters are not deleted; the gross meters read them.
 | *Probably right as it is* | no | With and without sun it shows what the devices below it use. It can look the same when something that is not in your tree, such as a car charger, uses up the solar's surplus: then tick it |
 | *Not sure* | no | Too little sun, missing power values, or values that do not fit the devices; it says which, and you decide |
 
-A sure meter that has not fed in during the last year is not ticked: once the solar produces
-more than is used, the meter's power must go below 0. Most meters do that; then tick it. A
+When only the comparison with its devices shows it, and the meter has not fed in during the
+last year, it is sure but not ticked: once the solar produces more than is used, the
+meter's power must go below 0. Most meters do that; then tick it. A
 few only report how much flows, not in which direction; the new value would then be much
 too high.
 

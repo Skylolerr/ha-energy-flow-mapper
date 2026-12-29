@@ -301,6 +301,8 @@ export interface SolarAbove {
   preselect: boolean;
   /** Whether its power is known to go below 0 when it feeds in. */
   signed?: boolean;
+  /** Whether it is a gross meter this integration made for another solar. */
+  gross?: boolean;
   /** What the devices below it use now (W), and whether every one has a value. */
   used_w: number | null;
   used_all: boolean;

@@ -575,11 +575,11 @@ export class EfmSolarSetup extends LitElement {
         names,
         ...(above.length
           ? {
-              above: above.map(({ stat: meter, plan, why }) => ({
+              above: above.map(({ stat: meter, plan, gross }) => ({
                 stat: meter,
                 method: plan!.method,
                 offset: plan!.offset,
-                names: this._aboveNames(meter, why, plan!),
+                names: this._aboveNames(meter, gross === true, plan!),
               })),
             }
           : {}),
@@ -627,7 +627,7 @@ export class EfmSolarSetup extends LitElement {
    * The names of the helpers of a meter above, in the user's language. A gross
    * meter of another solar is not "gross gross": it gets this solar's name.
    */
-  private _aboveNames(stat: string, why: string, plan: SolarPreview): Partial<Record<SolarRole, string>> {
+  private _aboveNames(stat: string, gross: boolean, plan: SolarPreview): Partial<Record<SolarRole, string>> {
     const name = this.context.name(stat);
     // Another method may need a helper of the solar that the circuit's does not.
     const solar = Object.fromEntries(
@@ -635,7 +635,7 @@ export class EfmSolarSetup extends LitElement {
         .filter((role) => plan.helpers.some((helper) => helper.role === role))
         .map((role) => [role, this._nameOf(role, plan).trim()]),
     );
-    if (why === "gross") {
+    if (gross) {
       const more = this.localize("solar_gross_more_name", { name, solar: this._display(this._solar ?? "") });
       return { ...solar, energy: more, power: this.localize("solar_gross_more_power_name", { name: more }) };
     }

@@ -1497,7 +1497,7 @@ describe("the meters above the circuit", () => {
   });
 
   it("names a gross meter of another solar after both", async () => {
-    const { mock, el } = await list([row("sensor.panel", { why: "gross" })]);
+    const { mock, el } = await list([row("sensor.panel", { why: "children", gross: true })]);
     setUp(el).click();
     await settle(el);
     expect(last(mock, CREATE)!.above).toMatchObject([

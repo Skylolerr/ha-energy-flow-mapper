@@ -266,6 +266,30 @@ def devices_above(devices: Sequence[Device], stat: str) -> list[str]:
     return above
 
 
+def follow_places(
+    stats: Sequence[str], places: Mapping[str, str], stands_in: Mapping[str, str]
+) -> dict[str, str]:
+    """Return the places of the solars among the devices `stats`.
+
+    A place at a meter that is no device any more moves to the device that
+    stands in for it (`stands_in`: gross meter -> the meter it was made for).
+    """
+    found = dict(places)
+    for solar, place in places.items():
+        if place in stats:
+            continue
+        for stat in stats:
+            seen = {stat}
+            current = stands_in.get(stat)
+            while current is not None and current not in seen and current != place:
+                seen.add(current)
+                current = stands_in.get(current)
+            if current == place:
+                found[solar] = stat
+                break
+    return found
+
+
 def _cycle_members(parents: Mapping[str, str | None]) -> set[str]:
     """Return all statistics that are part of a cycle (including self-loops)."""
     members: set[str] = set()

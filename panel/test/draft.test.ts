@@ -10,6 +10,7 @@ import {
   countedTwice,
   coverage,
   devicesAbove,
+  followPlaces,
   flowInLitresPerMinute,
   NEW_GRID,
   NEW_WATER,
@@ -313,6 +314,19 @@ describe("replaceChanges", () => {
   it("gives nothing for an unknown device or the same meter", () => {
     expect(replaceChanges(deep(), null, "unknown", "new", { kind: "electricity" })).toEqual([]);
     expect(replaceChanges(deep(), null, "kitchen", "kitchen", { kind: "electricity" })).toEqual([]);
+  });
+});
+
+describe("followPlaces", () => {
+  it("moves a place to the device that stands in for its meter", () => {
+    const standsIn = new Map([["g1", "panel"], ["g2", "g1"], ["loop", "pool"], ["pool", "loop"]]);
+    const places = { a: "panel", b: "shop", c: "home", d: "g1" };
+    const follow = (...stats: string[]) => followPlaces(stats.map((stat_consumption) => ({ stat_consumption })), places, standsIn);
+    expect(follow("panel", "shop")).toEqual(places);
+    expect(follow("loop", "g2", "shop")).toEqual({ a: "g2", b: "shop", c: "home", d: "g2" });
+    // Undone: the panel is back, and its solar with it.
+    expect(follow("g1", "shop").a).toBe("g1");
+    expect(follow()).toEqual(places);
   });
 });
 

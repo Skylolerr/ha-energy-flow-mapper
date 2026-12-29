@@ -92,3 +92,20 @@ async def test_remove(hass: HomeAssistant, hass_storage: dict[str, Any]) -> None
     await store.async_remove()
     assert store.places() == {}
     assert SOLAR_PLACES_STORAGE_KEY not in hass_storage
+
+
+async def test_follow_the_meter_that_took_the_place(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    """Saved only once the gross meter is a device."""
+    store = SolarPlaceStore(hass)
+    await store.async_load()
+    await store.async_set("sensor.solar", "sensor.panel")
+    store.stands_in("sensor.gross", "sensor.panel")
+    assert store.places_in(["sensor.gross"]) == {"sensor.solar": "sensor.gross"}
+    await store.async_follow(["sensor.panel"])
+    assert store.places() == {"sensor.solar": "sensor.panel"}
+    await store.async_follow(["sensor.gross"])
+    assert hass_storage[SOLAR_PLACES_STORAGE_KEY]["data"] == {
+        "places": {"sensor.solar": "sensor.gross"}
+    }

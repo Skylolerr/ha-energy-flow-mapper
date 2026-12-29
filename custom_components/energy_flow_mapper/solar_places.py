@@ -7,12 +7,14 @@ annotation; Home Assistant's energy settings do not change by it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, TypedDict
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from .const import SOLAR_PLACES_STORAGE_KEY, SOLAR_PLACES_STORAGE_VERSION
+from .hierarchy import follow_places
 
 
 class SolarPlacesData(TypedDict):
@@ -45,6 +47,9 @@ class SolarPlaceStore:
             atomic_writes=True,
         )
         self._places: dict[str, str] = {}
+        # Gross meter -> the meter it was made for, since the start: a draft
+        # that uses one is not saved yet, and does not survive a restart.
+        self._stands_in: dict[str, str] = {}
 
     async def async_load(self) -> None:
         """Load the places; damaged entries are left out."""
@@ -53,6 +58,21 @@ class SolarPlaceStore:
     def places(self) -> dict[str, str]:
         """Return a copy of the places."""
         return dict(self._places)
+
+    def places_in(self, stats: Sequence[str]) -> dict[str, str]:
+        """Return the places with `stats` as the devices (`follow_places`)."""
+        return follow_places(stats, self._places, self._stands_in)
+
+    def stands_in(self, gross: str, meter: str) -> None:
+        """Remember that the gross meter was made to take the place of `meter`."""
+        self._stands_in[gross] = meter
+
+    async def async_follow(self, stats: Sequence[str]) -> None:
+        """Save the places with `stats` as the devices, when one moved."""
+        places = self.places_in(stats)
+        if places != self._places:
+            self._places = places
+            await self._store.async_save({"places": dict(places)})
 
     async def async_set(self, solar: str, stat: str | None) -> dict[str, str]:
         """Place `solar` at the meter `stat` (None: nowhere); return the places."""

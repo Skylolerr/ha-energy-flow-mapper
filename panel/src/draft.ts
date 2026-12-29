@@ -331,6 +331,33 @@ export function devicesAbove(devices: Device[], stat: string): string[] {
   return above;
 }
 
+/**
+ * The places of the solars (solar → meter) among `devices`: a place at a meter that is no device any
+ * more moves to the device that stands in for it (`standsIn`: gross meter → the meter it was made for).
+ */
+export function followPlaces(
+  devices: Device[],
+  places: Record<string, string>,
+  standsIn: ReadonlyMap<string, string>,
+): Record<string, string> {
+  const stats = devices.map((d) => d.stat_consumption);
+  const replaces = (stat: string, place: string): boolean => {
+    const seen = new Set([stat]);
+    let current = standsIn.get(stat);
+    while (current !== undefined && !seen.has(current) && current !== place) {
+      seen.add(current);
+      current = standsIn.get(current);
+    }
+    return current === place;
+  };
+  return Object.fromEntries(
+    Object.entries(places).map(([solar, place]) => [
+      solar,
+      stats.includes(place) ? place : (stats.find((stat) => replaces(stat, place)) ?? place),
+    ]),
+  );
+}
+
 /** A device and everything below it. */
 export function subtree(devices: Device[], stat: string): Set<string> {
   const found = new Set<string>([stat]);

@@ -29,6 +29,8 @@ and Home Assistant show when they offer the update.
 ### 🐛 Fixed
 
 - **A second solar below the same panel** can be set up before the first one is saved.
+- **A solar keeps its place** when its meter is replaced by the gross meter of another
+  solar. Before, it went back to the free sensors.
 
 ## [0.14.2] - 2026-12-28
 

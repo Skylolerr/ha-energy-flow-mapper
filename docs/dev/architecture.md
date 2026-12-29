@@ -72,7 +72,10 @@ All in `.storage/`, each with its own version:
   Written at once by `place_solar` (refused, `solar_place_refused`, for the solar itself or
   a meter made only of a solar) and by `create_solar_setup` (its gross meter; opened from
   the menu, a place at a circuit below the set-up device stays, opened from the block with
-  `place: true` it moves), not with the draft; one place per solar. Never pruned: the panel and the card ignore a place whose
+  `place: true` it moves), not with the draft; one place per solar. Another solar placed at
+  a meter that a gross meter replaces follows it (`hierarchy.follow_places`, mirrored in
+  `draft.ts`; `stands_in` is kept in memory): in the draft at once, in the file with the
+  save, so an undo brings it back. Never pruned: the panel and the card ignore a place whose
   solar is no source or whose meter is no device. Damaged entries are left out on load. Not
   part of backups, export or import.
 - `energy_flow_mapper.suggestions` (`SUGGESTIONS_STORAGE_VERSION` 1 /
@@ -298,8 +301,10 @@ each placed solar, the devices from its place outwards (`devices_above`, mirrore
 `counts` gives an unticked row and no hint, `dark` a row and no hint (it would come and go
 with the weather). The setup lists them all (`above` in the preview, each with its own
 `Plan`); only a sure verdict with a method that fits is preselected. "From
-power" fits when the power is known to have a sign: below 0 in the last days or, by month,
-in the last `SIGN_DAYS` days (`signed`). An unsigned one would count the solar twice. `create_solar_setup` takes the ticked ones, plans each again right before
+power" fits when the power is known to have a sign (`signed`): an EM meter, a plug or a
+gross meter of ours (`Above.kind`), or below 0 in the last days or, by month, in the last
+`SIGN_DAYS` days. An unsigned one would count the solar twice. `create_solar_setup` takes
+the ticked ones, plans each again right before
 creating it (the solar helpers of the first are reused) and undoes everything when one
 fails. The panel replaces all of them in the draft as one step. The hint `solar_above`
 (one per meter: `solar`, `also`, `placed_at`, `verdict`, `why`) covers saved settings; at

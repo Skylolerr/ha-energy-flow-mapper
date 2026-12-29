@@ -572,7 +572,7 @@ export const en = {
   solar_above_why_mismatch: "Not sure: its values do not fit the devices below it, with or without the solar. A battery or another solar that is not placed yet may feed in, a device may be in the wrong place, or its power sensor may be turned around. In that case set {name} up on its own (⋮ → “Solar feeds in here…”): there is a switch for it there.",
   solar_above_why_dark: "Not sure yet: the last 3 days had too little sun to see whether it counts the solar already. Look again after two sunny days, or decide with the points below.",
   solar_above_why_unknown: "Not sure: the last 3 days do not show whether it counts the solar already, for example because power values are missing. Look at the points below, then decide.",
-  solar_above_sign: "Not ticked because one thing is open: this meter has not fed in so far. When the solar produces more than is used, its power must go below 0. Most meters can do that: then tick it. A few only show how much flows, not in which direction; the new value would then be much too high.",
+  solar_above_sign: "Not preselected, because one thing is open: this meter has not fed in so far. When the solar produces more than is used, its power must go below 0. Most meters can do that: then tick it. A few only show how much flows, not in which direction; the new value would then be much too high.",
   solar_above_creates: "For every ticked meter the helpers “… gross” and “… gross power” are created as well.",
   solar_above_also: "{name} also misses {solars}. Set that up afterwards at its own circuit; {name} is then listed again.",
   solar_above_method: "How it is calculated",

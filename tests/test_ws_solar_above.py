@@ -743,6 +743,89 @@ async def test_two_solars_one_after_the_other(
     ]
 
 
+@pytest.mark.parametrize("energy_prefs", [TWO_SOLARS], indirect=True)
+async def test_another_solar_placed_at_a_replaced_meter_moves_along(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    loaded_entry: MockConfigEntry,
+    house: SetPowers,
+) -> None:
+    """The house still misses both once the panel became a gross meter."""
+    house(solar2=True, net=(HOUSE, PANEL, SHOP, BARN))
+    places = loaded_entry.runtime_data.solar_places
+    await places.async_set(SOLAR_2, PANEL)
+    made = await create(
+        hass_ws_client,
+        hass,
+        stat=SHOP,
+        method="power",
+        above=[{"stat": PANEL, "method": "power"}],
+    )
+    assert made["success"], made
+    await hass.async_block_till_done()
+    shop, panel = made["result"], made["result"]["above"][0]
+    # Only the draft uses the gross meter so far.
+    assert places.places()[SOLAR_2] == PANEL
+    changes = await draft(
+        hass_ws_client,
+        hass,
+        {
+            "type": "add",
+            "stat": panel["entity_id"],
+            "parent": HOUSE,
+            "stat_rate": panel["stat_rate"],
+        },
+        {
+            "type": "add",
+            "stat": shop["entity_id"],
+            "parent": panel["entity_id"],
+            "stat_rate": shop["stat_rate"],
+        },
+        *(
+            {"type": "move", "stat": stat, "parent": panel["entity_id"]}
+            for stat in (BARN, KITCHEN)
+        ),
+        {"type": "move", "stat": LATHE, "parent": shop["entity_id"]},
+        {"type": "remove", "stat": SHOP},
+        {"type": "remove", "stat": PANEL},
+    )
+    row = by_stat(await shown(hass_ws_client, hass, stat=shop["entity_id"], **changes))[
+        HOUSE
+    ]
+    assert row["also"] == [SOLAR_2]
+    saved = await send(hass_ws_client, hass, type=f"{DOMAIN}/save", **changes)
+    assert saved["success"], saved
+    assert places.places() == {
+        SOLAR: shop["entity_id"],
+        SOLAR_2: panel["entity_id"],
+    }
+    hint = (await hints(hass_ws_client, hass))[HOUSE]
+    assert {hint["solar"], *hint["also"]} == {SOLAR, SOLAR_2}
+
+
+@pytest.mark.usefixtures("loaded_entry")
+async def test_a_gross_meter_of_ours_keeps_its_tick_with_more_evidence(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    house: SetPowers,
+    rows: Rows,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The comparison says it as well now; what the meter is still counts."""
+    house()
+    for stat in (PANEL, BARN):
+        for row in rows[_power(stat)]:
+            row["mean"] += 3000
+    monkeypatch.setattr(solar_above, "async_plan", _unverified(solar_above.async_plan))
+    monkeypatch.setattr(
+        solar_above, "is_gross_helper", lambda _h, _s, stat: stat == PANEL
+    )
+    row = by_stat(await shown(hass_ws_client, hass))[PANEL]
+    assert (row["verdict"], row["why"]) == ("needs", "children")
+    assert row["gross"] is True
+    assert row["preselect"] is True
+
+
 @pytest.mark.usefixtures("house")
 async def test_a_rest_device_is_no_meter_above_and_no_device_below(
     hass: HomeAssistant,

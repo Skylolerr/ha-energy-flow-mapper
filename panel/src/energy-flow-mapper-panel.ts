@@ -29,6 +29,7 @@ import {
   freeSolars,
   solarDrop,
   devicesAbove,
+  followPlaces,
   solarElsewhere,
   solarPlaces,
   SOLAR_AT_HOME,
@@ -550,6 +551,8 @@ export class EnergyFlowMapperPanel extends LitElement {
   declare _dismissed: DismissedHint[];
   /** Where each solar feeds in (solar → meter), written at once by `place_solar`. */
   declare _places: Record<string, string>;
+  /** Gross meters made since the page opened → the meter each was made for. */
+  private readonly _standsIn = new Map<string, string>();
   /** Energy of the current period and draft; null for "now" or while loading. */
   declare _energy: EnergyResult | null;
   /** The tab shown: electricity, water or gas. */
@@ -1319,6 +1322,11 @@ export class EnergyFlowMapperPanel extends LitElement {
   }
 
   /** Whether a hint still fits the draft (the backend computed it for the saved settings). */
+  /** Where each solar feeds in, in the draft: at the gross meter that took the place of its meter. */
+  private get _placed(): Record<string, string> {
+    return followPlaces(this.draftOf("electricity"), this._places, this._standsIn);
+  }
+
   _hintApplies(hint: Hint): boolean {
     if (hint.code === "returned_energy") {
       // A placed solar, or one a meter of the draft counts, is held, also
@@ -1327,7 +1335,7 @@ export class EnergyFlowMapperPanel extends LitElement {
         this.draftOf("electricity").flatMap((d) => this._snapshot?.solar_counted?.[d.stat_consumption] ?? []),
       );
       // The house connection is no circuit: it holds nothing, as in the backend.
-      const inCircuits = Object.fromEntries(Object.entries(this._places).filter(([, at]) => at !== SOLAR_AT_HOME));
+      const inCircuits = Object.fromEntries(Object.entries(this._placed).filter(([, at]) => at !== SOLAR_AT_HOME));
       return (
         this._hasSolar() &&
         freeSolars(this.draftSources, this.draftOf("electricity"), inCircuits).some((solar) => !counted.has(solar))
@@ -1336,7 +1344,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (hint.code === "solar_above") {
       // The solar still feeds in at or below this meter, and the meter misses it.
       const solar = String(hint.data?.solar);
-      const at = this._places[solar];
+      const at = this._placed[solar];
       const devices = this.draftOf("electricity");
       return (
         at !== undefined &&
@@ -2931,13 +2939,17 @@ export class EnergyFlowMapperPanel extends LitElement {
       let state = this._draftState(deviceKind);
       const changes: Change[] = [];
       const replaced: string[] = [];
-      for (const made of [detail, ...above]) {
-        const groupOf = state.groups.find((g) => g.members.includes(made.stat))?.id ?? null;
-        const steps = this._replaceSteps(made.stat, made.entity_id, made.stat_rate, groupOf, [], deviceKind, state);
+      const made = [detail, ...above];
+      for (const { stat: from, entity_id: to } of made) {
+        this._standsIn.set(to, from);
+      }
+      for (const { stat: from, entity_id: to, stat_rate: power } of made) {
+        const groupOf = state.groups.find((g) => g.members.includes(from))?.id ?? null;
+        const steps = this._replaceSteps(from, to, power, groupOf, [], deviceKind, state);
         if (steps.length) {
           state = applyAllChanges(state.devices, state.groups, steps, deviceKind);
           changes.push(...steps);
-          replaced.push(made.stat);
+          replaced.push(from);
         }
       }
       if (changes.length) {
@@ -2950,13 +2962,26 @@ export class EnergyFlowMapperPanel extends LitElement {
           this._selected = entity_id;
         }
       }
-      // The device may have left the draft meanwhile: then the meter is only created.
-      const all = replaced.length === above.length + 1;
-      this._showToast(
-        all && above.length
-          ? this._t("solar_setup_done_above", { names: oldNames.join(", ") })
-          : this._t(all ? "solar_setup_done" : "solar_setup_created_only", { name, old }),
+      // A device may have left the draft meanwhile: then its meter is only created.
+      const done = made.flatMap((m, i) => (replaced.includes(m.stat) ? [i] : []));
+      const texts = made.flatMap((m, i) =>
+        done.includes(i)
+          ? []
+          : [
+              this._t("solar_setup_created_only", {
+                name: i ? this._name(m.entity_id, this.draftOf(deviceKind)) : name,
+                old: oldNames[i],
+              }),
+            ],
       );
+      if (done.length) {
+        texts.unshift(
+          above.length
+            ? this._t("solar_setup_done_above", { names: done.map((i) => oldNames[i]).join(", ") })
+            : this._t("solar_setup_done", { name, old }),
+        );
+      }
+      this._showToast(texts.join(" "));
     } catch (err) {
       await this._handleError(err);
     } finally {
@@ -3202,7 +3227,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (this._tab !== "electricity") {
       return found;
     }
-    for (const [stat, solars] of solarPlaces(this.draftSources, this.draft, this._places)) {
+    for (const [stat, solars] of solarPlaces(this.draftSources, this.draft, this._placed)) {
       found.set(
         stat,
         solars.flatMap((solar) => rows.filter((r) => r.stat === solar && r.role === "production")),
@@ -3219,7 +3244,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (!any && this._tab !== "electricity") {
       return [];
     }
-    return freeSolars(this.draftSources, this.draftOf("electricity"), this._places);
+    return freeSolars(this.draftSources, this.draftOf("electricity"), this._placed);
   }
 
   /** What dropping the block of `solar` on `target` does (`solarDrop`), on the electricity tab. */
@@ -3232,7 +3257,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       solar,
       target,
       this.draft,
-      this._places,
+      this._placed,
       this._snapshot?.solar_counted ?? {},
       this._snapshot?.solar_holds ?? {},
     );
@@ -3251,7 +3276,7 @@ export class EnergyFlowMapperPanel extends LitElement {
     if (this._tab !== "electricity") {
       return [];
     }
-    const found = solarElsewhere(this.draftSources, this.draft, this._places, this._snapshot?.solar_counted ?? {}).get(stat);
+    const found = solarElsewhere(this.draftSources, this.draft, this._placed, this._snapshot?.solar_counted ?? {}).get(stat);
     return (found ?? []).map(({ solar, placedAt }) => ({
       code: "solar_elsewhere",
       stat,
@@ -4319,7 +4344,7 @@ export class EnergyFlowMapperPanel extends LitElement {
 
   /** Where a solar source feeds in (a circuit or the house connection), with Remove placement. */
   private _renderSolarWhere(solar: string): TemplateResult | typeof nothing {
-    const place = this._places[solar];
+    const place = this._placed[solar];
     const atDevice = this.draftOf("electricity").some((d) => d.stat_consumption === place);
     if (place !== SOLAR_AT_HOME && !atDevice) {
       return nothing;
@@ -5659,7 +5684,7 @@ export class EnergyFlowMapperPanel extends LitElement {
       canPlace: (solar) => this._solarDrop(solar, dialog.stat) !== null,
       placeHere: dialog.place === true,
       innerPlace: (solar) => {
-        const at = this._places[solar];
+        const at = this._placed[solar];
         return at !== undefined && dialog.place !== true && devicesAbove(this.draft, at).includes(dialog.stat)
           ? this._name(at, this.draft)
           : null;
