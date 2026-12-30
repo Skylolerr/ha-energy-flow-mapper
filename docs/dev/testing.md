@@ -106,6 +106,9 @@ bundles; CI fails if they differ from the source.
 ## CI
 
 - **Tests** (`tests.yml`): pytest on the minimum and on the latest Home Assistant.
+- **Home Assistant beta** (`ha-beta.yml`): pytest and mypy on the current beta, daily; without
+  a beta newer than the latest release it does nothing. A failure means that the beta changed
+  something we rely on.
 - **Validate** (`validate.yml`): hassfest, ruff, mypy (minimum and latest), panel
   typecheck/test/build plus the bundle check, and `hacs/action` with
   `category: integration` and **no ignores** (skipped while the repo is private; never add
