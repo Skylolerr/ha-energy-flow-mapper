@@ -3,13 +3,18 @@
 This is the only module that uses internals of the `energy` integration. Every
 write goes through the same schemas the energy settings page uses, and always
 contains complete lists, because the energy manager replaces each key it gets.
+
+From 2027.1 on, Home Assistant keeps the preferences in another format; this
+module translates it (`energy_format`), so the rest of the integration only
+knows one.
 """
 
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from copy import deepcopy
 from typing import Any
 
@@ -19,6 +24,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import DOMAIN
+from .energy_format import (
+    NATIVE_DEVICES,
+    NATIVE_SOURCES,
+    list_to_native,
+    merge_update,
+    prefs_from_native,
+    validation_from_native,
+)
 from .hierarchy import (
     KEY_DEVICES,
     KEY_DEVICES_GAS,
@@ -37,15 +50,42 @@ VALIDATION_TIMEOUT = 10
 # while the recorder starts) is reported once and not on every request.
 _LOGGED: set[str] = set()
 
-REQUIRED_NAMES = (
-    "async_get_manager",
-    "DEVICE_CONSUMPTION_SCHEMA",
-    "ENERGY_SOURCE_SCHEMA",
-)
+REQUIRED_NAMES = ("async_get_manager", "EnergyPreferences")
+
+
+_NO_ENTRIES: dict[str, list[Any]] = {NATIVE_SOURCES: [], NATIVE_DEVICES: []}
 
 
 class PrefsChangedError(Exception):
     """The preferences changed since they were read; nothing was written."""
+
+
+def _preference_keys() -> Collection[str]:
+    """Return the lists Home Assistant keeps in the energy preferences."""
+    preferences = getattr(energy_data, "EnergyPreferences", None)
+    return getattr(preferences, "__annotations__", {})
+
+
+def resource_format() -> bool:
+    """Return True if entries are tagged with a resource (2027.1 and newer)."""
+    return NATIVE_SOURCES in _preference_keys()
+
+
+def _schemas() -> dict[str, Callable[[Any], Any]]:
+    """Return Home Assistant's schema for each of our lists.
+
+    Raises ImportError or AttributeError when this release has others.
+    """
+    module: Any = energy_data
+    if resource_format():
+        module = importlib.import_module("homeassistant.components.energy.resources")
+    devices = vol.Schema([module.DEVICE_CONSUMPTION_SCHEMA])
+    return {
+        KEY_SOURCES: module.ENERGY_SOURCE_SCHEMA,
+        KEY_DEVICES: devices,
+        KEY_DEVICES_WATER: devices,
+        KEY_DEVICES_GAS: devices,
+    }
 
 
 def _empty_prefs() -> dict[str, Any]:
@@ -58,7 +98,10 @@ def _empty_prefs() -> dict[str, Any]:
 def _prefs(manager: Any) -> dict[str, Any]:
     if manager.data is None:
         return _empty_prefs()
-    return _empty_prefs() | deepcopy(dict(manager.data))
+    data = deepcopy(dict(manager.data))
+    if resource_format():
+        return prefs_from_native(data)
+    return _empty_prefs() | data
 
 
 def unsupported_error() -> HomeAssistantError:
@@ -70,9 +113,7 @@ def unsupported_error() -> HomeAssistantError:
 
 def gas_devices_supported() -> bool:
     """Return True if this release has gas devices (2026.12 and newer)."""
-    return "device_consumption_gas" in getattr(
-        energy_data.EnergyPreferences, "__annotations__", {}
-    )
+    return resource_format() or KEY_DEVICES_GAS in _preference_keys()
 
 
 def home_supported() -> bool:
@@ -83,6 +124,12 @@ def home_supported() -> bool:
 async def async_is_supported(hass: HomeAssistant) -> bool:
     """Return True if this Home Assistant release has the expected energy API."""
     if any(not hasattr(energy_data, name) for name in REQUIRED_NAMES):
+        return False
+    if resource_format() and NATIVE_DEVICES not in _preference_keys():
+        return False
+    try:
+        _schemas()
+    except ImportError, AttributeError:
         return False
     manager = await energy_data.async_get_manager(hass)
     return hasattr(manager, "data") and callable(getattr(manager, "async_update", None))
@@ -114,19 +161,18 @@ async def async_listen_updates(
 def validate(update: Mapping[str, list[Any]]) -> dict[str, Any]:
     """Check complete lists with Home Assistant's own schemas.
 
-    Returns the validated lists, or raises when Home Assistant rejects them.
+    Returns the validated lists, their entries in the format of this Home
+    Assistant release, or raises when Home Assistant rejects them.
     """
-    device_list = vol.Schema([energy_data.DEVICE_CONSUMPTION_SCHEMA])
-    schemas: dict[str, Callable[[Any], Any]] = {
-        KEY_SOURCES: energy_data.ENERGY_SOURCE_SCHEMA,
-        KEY_DEVICES: device_list,
-        KEY_DEVICES_WATER: device_list,
-        KEY_DEVICES_GAS: device_list,
-    }
+    schemas = _schemas()
+    native = resource_format()
     validated: dict[str, Any] = {}
     for key, value in update.items():
         try:
-            validated[key] = schemas[key](deepcopy(value))
+            entries = deepcopy(value)
+            validated[key] = schemas[key](
+                list_to_native(key, entries) if native else entries
+            )
         except vol.Invalid as err:
             raise HomeAssistantError(
                 translation_domain=DOMAIN,
@@ -160,6 +206,9 @@ async def async_write(
     manager = await energy_data.async_get_manager(hass)
     if expected_hash is not None and prefs_hash(_prefs(manager)) != expected_hash:
         raise PrefsChangedError
+    if resource_format():
+        # Read right before the write: what we do not show is kept as it is now.
+        validated = merge_update(validated, manager.data or {})
     await manager.async_update(validated)  # type: ignore[arg-type]
 
 
@@ -188,8 +237,15 @@ async def async_validation(hass: HomeAssistant) -> dict[str, Any] | None:
             validate as energy_validate,
         )
 
+        manager = await energy_data.async_get_manager(hass)
+        checked = manager.data
         async with asyncio.timeout(VALIDATION_TIMEOUT):
             result = (await energy_validate.async_validate(hass)).as_dict()
+        if resource_format():
+            if manager.data is not checked:
+                # Changed meanwhile: the messages could belong to other entries.
+                return None
+            result = validation_from_native(result, checked or _NO_ENTRIES)
         return {
             key: [[_plain_issue(issue) for issue in issues] for issues in lists]
             for key, lists in result.items()

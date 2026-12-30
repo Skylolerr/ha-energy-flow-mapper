@@ -11,6 +11,19 @@ and Home Assistant show when they offer the update.
 
 ## [Unreleased]
 
+> **Highlight:** ready for Home Assistant 2027.1, which stores the energy settings in a new
+> format.
+
+### 🔧 Changed
+
+- **Works with the new energy settings of Home Assistant 2027.1.** Older versions of Energy
+  Flow Mapper turn themselves off there and say so under *Repairs*; nothing is changed or
+  lost. Update Energy Flow Mapper before or after Home Assistant, both work.
+- **Heat stays as it is.** Home Assistant 2027.1 adds heat sources and heat devices. Energy
+  Flow Mapper does not show them yet, and keeps them unchanged when you save.
+- **Untracked consumption helpers** keep counting correctly with the changed template
+  helpers of Home Assistant 2027.1.
+
 ## [0.15.0] - 2026-12-29
 
 > **Highlight:** *Solar feeds in here…* now also takes care of the meters above the circuit,

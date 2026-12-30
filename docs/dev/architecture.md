@@ -11,6 +11,7 @@ keep the energy settings safe. The user-facing behaviour is described in the REA
 | `models.py` | Typed runtime data (`ConfigEntry.runtime_data`, never `hass.data`): the stores, the write lock, the card's validation cache and the safety net's `watch_cache` |
 | `const.py` | Domain, store keys and versions, limits |
 | `energy_access.py` | **The only module that touches HA's `energy` internals** (`async_get_manager`, `manager.data`, `manager.async_update`) and the feature checks for them |
+| `energy_format.py` | Pure translation between our format of the energy preferences and the one HA stores from 2027.1 on (`sources`/`devices` tagged with a `resource`); used by `energy_access.py` only |
 | `hierarchy.py` | Pure tree logic: build, validate, move, untracked consumption, plausibility, counted twice, error comparison. No HA imports needed to test it |
 | `groups.py` | Pure logic of the device groups |
 | `candidates.py` | Describe statistics (name, unit, device, power sensor, helper type) and find free sensors; `contained_in` names the meter of the settings that already holds a free sensor |
@@ -22,7 +23,7 @@ keep the energy settings safe. The user-facing behaviour is described in the REA
 | `hints.py` | Hints of the panel, returned by `get`: returned energy of a circuit that fed in or counted it while a solar no device meter holds exists, daily meters in a sum, power sensors the HA device has (electricity: of the meter's own channel), and the safety net of the setup's gross meters (`async_watch`) |
 | `backups.py` | Backup store, written before every change of the energy preferences |
 | `group_store.py`, `created_helpers.py`, `suggestions.py` | Own stores: groups; helpers the panel created, with a record of what the solar setup made each one for; ignored suggestions and dismissed hints |
-| `_flow.py` | `async_run_helper_flow`: the one place that drives a helper's config flow (and options flow). Refused input and lost flows end in the caller's error, no flow is left open; once the entry exists, any failure or a cancel removes it again (shielded) |
+| `_flow.py` | `async_run_helper_flow`: the one place that drives a helper's config flow (and options flow). Refused input and lost flows end in the caller's error, no flow is left open; once the entry exists, any failure or a cancel removes it again (shielded). `async_change_helper_options` changes an existing helper, `helper_options` reads its options without form sections |
 | `integral.py` | Create integral helpers ("Create meter"; the setup's solar term and From power). `INTEGRAL_OPTIONS`: left Riemann sum, 3 decimals, `unit_prefix` `k` only for a source in W or without a unit, `max_sub_interval` 5 min; `GROSS_INTEGRAL_OPTIONS` the same with 1 min |
 | `template_meter.py` | Create template sensor helpers: energy in kWh with `state_class: total`, power in W with `measurement`; rewrite one through its options flow (`async_update_template`, also switching it off) |
 | `untracked_meter.py` | Rest devices (a device's or Home's untracked consumption as a child device), see [Rest devices](#rest-devices): templates, create, add power, delete, recreate and `async_sync`; the terms come from `hierarchy.rest_inputs` |

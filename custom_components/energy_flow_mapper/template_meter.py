@@ -7,6 +7,7 @@ device class and state class are set so the energy dashboard accepts it.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
@@ -21,7 +22,11 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from ._flow import async_change_helper_options, async_run_helper_flow
+from ._flow import (
+    async_change_helper_options,
+    async_run_helper_flow,
+    helper_options,
+)
 from .const import DOMAIN
 
 TEMPLATE_DOMAIN = "template"
@@ -29,8 +34,8 @@ CONF_STATE_CLASS = "state_class"
 CONF_ADDITIONAL_OPTIONS = "additional_options"
 CONF_AVAILABILITY = "availability"
 # The availability of a helper that is switched off. A template helper whose
-# state renders `none` right after a reload keeps the state it had before;
-# with this availability it is unavailable instead.
+# state renders `none` right after a reload keeps the state it had before
+# (until 2027.1); with this availability it is unavailable instead.
 UNAVAILABLE = "{{ false }}"
 TemplateKind = Literal["energy", "power"]
 # Plain strings, as the helper UI sends them.
@@ -56,6 +61,16 @@ def _failed() -> HomeAssistantError:
     )
 
 
+async def _async_let_render() -> None:
+    """Let a helper that was just loaded render its template.
+
+    From 2027.1 on, Home Assistant first writes the state from before the
+    reload and renders in the loop's next round. Whoever reads the state after
+    a change must not get the old one.
+    """
+    await asyncio.sleep(0)
+
+
 async def async_create_template(  # noqa: PLR0913
     hass: HomeAssistant,
     name: str,
@@ -77,7 +92,7 @@ async def async_create_template(  # noqa: PLR0913
         options[CONF_STATE_CLASS] = str(state_class)
     if not available:
         options[CONF_ADDITIONAL_OPTIONS] = {CONF_AVAILABILITY: UNAVAILABLE}
-    return await async_run_helper_flow(
+    created = await async_run_helper_flow(
         hass,
         TEMPLATE_DOMAIN,
         [
@@ -86,23 +101,24 @@ async def async_create_template(  # noqa: PLR0913
         ],
         _failed,
     )
+    await _async_let_render()
+    return created
 
 
-def _extra(hass: HomeAssistant, entry_id: str) -> dict[str, Any]:
-    """Return the additional options of a helper (availability and others)."""
+def _availability(hass: HomeAssistant, entry_id: str) -> Any:
+    """Return the availability template of a helper, None without one."""
     entry = hass.config_entries.async_get_entry(entry_id)
-    extra = entry.options.get(CONF_ADDITIONAL_OPTIONS) if entry is not None else None
-    return dict(extra) if isinstance(extra, dict) else {}
+    return helper_options(entry).get(CONF_AVAILABILITY) if entry is not None else None
 
 
 def is_switched_off(hass: HomeAssistant, entry_id: str) -> bool:
     """Return True if the helper is switched off (`available=False`)."""
-    return _extra(hass, entry_id).get(CONF_AVAILABILITY) == UNAVAILABLE
+    return bool(_availability(hass, entry_id) == UNAVAILABLE)
 
 
 def own_availability(hass: HomeAssistant, entry_id: str) -> str | None:
     """Return the availability template the user gave a helper, if any."""
-    value = _extra(hass, entry_id).get(CONF_AVAILABILITY)
+    value = _availability(hass, entry_id)
     return value if isinstance(value, str) and value != UNAVAILABLE else None
 
 
@@ -123,13 +139,9 @@ async def async_update_template(
     is switched on again. Anything that fails raises `template_failed`.
     """
     changes: dict[str, Any] = {CONF_STATE: state}
-    extra = _extra(hass, entry_id)
     if not available:
-        changes[CONF_ADDITIONAL_OPTIONS] = {**extra, CONF_AVAILABILITY: UNAVAILABLE}
-    elif extra.get(CONF_AVAILABILITY) == UNAVAILABLE:
-        if availability is None:
-            del extra[CONF_AVAILABILITY]
-        else:
-            extra[CONF_AVAILABILITY] = availability
-        changes[CONF_ADDITIONAL_OPTIONS] = extra
+        changes[CONF_AVAILABILITY] = UNAVAILABLE
+    elif is_switched_off(hass, entry_id):
+        changes[CONF_AVAILABILITY] = availability
     await async_change_helper_options(hass, entry_id, changes, _failed)
+    await _async_let_render()

@@ -15,6 +15,7 @@ from homeassistant.data_entry_flow import (
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.energy_flow_mapper import _flow
+from custom_components.energy_flow_mapper._flow import helper_options
 from custom_components.energy_flow_mapper.const import DOMAIN
 from custom_components.energy_flow_mapper.template_meter import (
     async_create_template,
@@ -23,6 +24,7 @@ from custom_components.energy_flow_mapper.template_meter import (
     own_availability,
 )
 
+from .common import MockConfigEntry, with_availability
 from .conftest import _meter
 
 GROSS = (
@@ -286,8 +288,8 @@ async def test_update_template_not_created_raises(
 async def test_template_switched_off_is_unavailable(hass: HomeAssistant) -> None:
     """Switched off, a helper is unavailable even with its last state restored.
 
-    A template helper keeps its old state across a reload while its formula
-    renders `none`; the availability makes it unavailable instead.
+    Before 2027.1 a template helper keeps its old state across a reload while
+    its formula renders `none`; the availability makes it unavailable instead.
     """
     entry_id, entity_id = await async_create_template(
         hass, "Rest", "{{ 1.5 }}", "energy"
@@ -297,7 +299,7 @@ async def test_template_switched_off_is_unavailable(hass: HomeAssistant) -> None
     await hass.async_block_till_done()
     state = hass.states.get(entity_id)
     assert state is not None
-    assert state.state == "1.5"  # Home Assistant's restore
+    assert state.state in {"1.5", "unknown"}  # restored before 2027.1
 
     await async_update_template(hass, entry_id, "{{ none }}", available=False)
     await hass.async_block_till_done()
@@ -312,7 +314,7 @@ async def test_template_switched_off_is_unavailable(hass: HomeAssistant) -> None
     assert state.state == "2.5"
     entry = hass.config_entries.async_get_entry(entry_id)
     assert entry is not None
-    assert "availability" not in entry.options.get("additional_options", {})
+    assert "availability" not in helper_options(entry)
 
 
 async def test_template_created_unavailable(hass: HomeAssistant) -> None:
@@ -330,12 +332,10 @@ async def test_template_created_unavailable(hass: HomeAssistant) -> None:
     entry = hass.config_entries.async_get_entry(entry_id)
     assert entry is not None
     own = "{{ is_state('sensor.x', 'on') }}"
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, "additional_options": {"availability": own}}
-    )
+    hass.config_entries.async_update_entry(entry, options=with_availability(entry, own))
     await async_update_template(hass, entry_id, "{{ 3 }}")
     await hass.async_block_till_done()
-    assert entry.options["additional_options"] == {"availability": own}
+    assert own_availability(hass, entry_id) == own
 
 
 async def test_template_switched_on_gets_the_users_availability_back(
@@ -346,9 +346,7 @@ async def test_template_switched_on_gets_the_users_availability_back(
     entry = hass.config_entries.async_get_entry(entry_id)
     assert entry is not None
     own = "{{ true }}"
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, "additional_options": {"availability": own}}
-    )
+    hass.config_entries.async_update_entry(entry, options=with_availability(entry, own))
     await hass.async_block_till_done()
     assert own_availability(hass, entry_id) == own
     assert not is_switched_off(hass, entry_id)
@@ -357,7 +355,45 @@ async def test_template_switched_on_gets_the_users_availability_back(
     assert own_availability(hass, entry_id) is None
     await async_update_template(hass, entry_id, "{{ 3 }}", availability=own)
     await hass.async_block_till_done()
-    assert entry.options["additional_options"] == {"availability": own}
+    assert own_availability(hass, entry_id) == own
     state = hass.states.get(entity_id)
     assert state is not None
     assert state.state == "3"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"name": "Rest", "additional_options": {"availability": "{{ true }}"}},
+        {"name": "Rest", "availability": "{{ true }}"},
+    ],
+)
+def test_helper_options_without_sections(options: dict[str, Any]) -> None:
+    """Options in a section (before 2027.1) and flat ones read the same."""
+    entry = MockConfigEntry(domain="template", options=options)
+    assert helper_options(entry) == {"name": "Rest", "availability": "{{ true }}"}
+
+
+async def test_update_keeps_options_of_the_section(hass: HomeAssistant) -> None:
+    """A new formula keeps the user's availability and the other options."""
+    entry_id, _ = await async_create_template(hass, "Rest", "{{ 1 }}", "energy")
+    entry = hass.config_entries.async_get_entry(entry_id)
+    assert entry is not None
+    hass.config_entries.async_update_entry(
+        entry, options=with_availability(entry, "{{ true }}")
+    )
+    before = helper_options(entry)
+    await async_update_template(hass, entry_id, "{{ 2 }}")
+    assert helper_options(entry) == {**before, "state": "{{ 2 }}"}
+
+
+async def test_state_is_new_right_after_a_change(hass: HomeAssistant) -> None:
+    """Whoever reads the helper right after a change gets the new state."""
+    entry_id, entity_id = await async_create_template(hass, "Rest", "{{ 1 }}", "energy")
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == "1"
+    await async_update_template(hass, entry_id, "{{ 2 }}")
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == "2"

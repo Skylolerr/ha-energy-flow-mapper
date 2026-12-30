@@ -11,6 +11,8 @@ from copy import deepcopy
 from typing import Any
 
 from homeassistant.components.energy import data as energy_data
+from homeassistant.components.template.config_flow import TemplateConfigFlowHandler
+from homeassistant.config_entries import ConfigEntry
 
 try:
     from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
@@ -30,15 +32,19 @@ except ImportError:  # Home Assistant before 2026.11
 
 __all__ = [
     "HA_GAS_DEVICES",
+    "HA_RESOURCE_FORMAT",
     "ClientSessionGenerator",
     "MockConfigEntry",
     "WebSocketGenerator",
     "as_stored",
     "async_fire_time_changed",
+    "with_availability",
 ]
 
+# Home Assistant 2027.1 tags sources and devices with their resource.
+HA_RESOURCE_FORMAT = "sources" in energy_data.EnergyPreferences.__annotations__
 # Home Assistant 2026.12 added gas devices and removed `cost_adjustment_day`.
-HA_GAS_DEVICES = (
+HA_GAS_DEVICES = HA_RESOURCE_FORMAT or (
     "device_consumption_gas" in energy_data.EnergyPreferences.__annotations__
 )
 _HA_COST_ADJUSTMENT = (
@@ -60,3 +66,14 @@ def as_stored(prefs: dict[str, Any]) -> dict[str, Any]:
     if HA_GAS_DEVICES and "device_consumption" in stored:
         stored.setdefault("device_consumption_gas", [])
     return stored
+
+
+def with_availability(entry: ConfigEntry, template: str) -> dict[str, Any]:
+    """Return a template helper's options with an availability of the user's own.
+
+    As the installed Home Assistant stores them: flat from 2027.1 on.
+    """
+    extra = {"availability": template}
+    if TemplateConfigFlowHandler.VERSION >= 3:
+        return {**entry.options, **extra}
+    return {**entry.options, "additional_options": extra}

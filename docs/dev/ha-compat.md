@@ -28,8 +28,24 @@ Checked at runtime, so one release works on all supported HA versions:
 | Entity part for devices with several meters of the same kind | 2026.11.2 (frontend 20261028.6) | `candidates.names_with_entity()` |
 | Entity part only where it tells devices apart (frontend #56192) | 2026.12 | `candidates.entity_part_when_distinct()`, panel field `entity_part_when_distinct` |
 | Gas devices (`device_consumption_gas`) | 2026.12 | `energy_access.gas_devices_supported()` (`EnergyPreferences` has the key), panel field `gas_devices_supported`; gas changes are refused before (`gas_devices_not_supported`) |
+| Energy preferences tagged with a resource | 2027.1 | `energy_access.resource_format()` (`EnergyPreferences` has the key `sources`) |
+| Template helper options stored flat | 2027.1 | none: `_flow.helper_options()` reads both, `_flow._form_input()` fills whatever sections the form has |
 
 Prefer a feature check (`hasattr`) over a version number where HA offers one.
+
+## The energy preferences from 2027.1 on
+
+Home Assistant 2027.1 (core #198252, storage 2.1) keeps `sources` and `devices` instead of
+`energy_sources` and three `device_consumption*` lists. Every entry has a `resource`
+(`electricity`, `gas`, `water`, `heat`), a source also a `type` (`meter`, `production`,
+`storage`, `home`), and `power_config` is called `rate_config`. The old keys exist only in
+HA's WebSocket API, until 2028.1; `manager.data` and `manager.async_update` know the new ones.
+
+- Everything outside `energy_access.py` keeps using the old format: panel, card, backups,
+  exports and groups are the same on every HA version. `energy_format.py` translates.
+- What has no counterpart in our format (heat, an unknown resource or type) is not shown. It
+  is read again from `manager.data` right before a write and written back unchanged.
+- HA's validation messages come per entry of the new lists and are mapped back by position.
 
 ## Behaviours mirrored from the energy dashboard
 
@@ -80,6 +96,9 @@ statistics compile:
   on its `max_sub_interval` timer while the source is constant;
 - a template with `now()` renders every minute; `this.state` and an entity's
   `last_changed` and `restored` attribute are readable in it;
+- after a reload, 2027.1 first writes the restored state and renders in the next round of the
+  event loop (core #187123), and a state that renders `none` is `unknown` instead of the
+  restored value. `template_meter.py` waits for that round, so callers read the new state;
 - the config and options flows of `template`, `integration` and `group` take the options
   the setup sends (`template_meter.SENSOR_OPTIONS`, `integral.INTEGRAL_OPTIONS`,
   `GROSS_INTEGRAL_OPTIONS`, the sum options in `sum_meter.py`).
@@ -92,7 +111,7 @@ When a new HA release (or beta) is out:
    `home-assistant/frontend` (preferences schema, dashboard naming, new source types,
    validation).
 2. Test it on a local instance (see [testing.md](testing.md)); CI job `latest` picks up the
-   new `pytest-homeassistant` by itself.
+   new `pytest-homeassistant` by itself, the workflow *Home Assistant beta* each beta.
 3. If HA changed something we mirror, add a version gate and tests for both the old and the
    new behaviour.
 4. Recorder and helpers: check the merged `recorder` PRs for changes to `db_schema`

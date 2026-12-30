@@ -21,6 +21,7 @@ from custom_components.energy_flow_mapper import (
     solar_setup,
     untracked_meter,
 )
+from custom_components.energy_flow_mapper._flow import helper_options
 from custom_components.energy_flow_mapper.const import DOMAIN
 from custom_components.energy_flow_mapper.device_rules import Method
 from custom_components.energy_flow_mapper.models import RestGap
@@ -34,6 +35,7 @@ from .common import (
     MockConfigEntry,
     WebSocketGenerator,
     async_fire_time_changed,
+    with_availability,
 )
 from .conftest import ENERGY_PREFS, _meter
 from .test_websocket import send
@@ -1603,14 +1605,12 @@ async def test_sync_keeps_the_users_availability(
     entry = hass.config_entries.async_get_entry(power_id)
     assert entry is not None
     own = "{{ true }}"
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, "additional_options": {"availability": own}}
-    )
+    hass.config_entries.async_update_entry(entry, options=with_availability(entry, own))
     await hass.async_block_till_done()
     _garage_below_main(prefs)
     assert await _sync(hass, runtime, prefs) == []
     assert _number(hass, REST_POWER) is None
-    assert entry.options["additional_options"]["availability"] == "{{ false }}"
+    assert helper_options(entry)["availability"] == "{{ false }}"
     assert _power_record(runtime, REST)["availability"] == own
 
     _meter(
@@ -1624,7 +1624,7 @@ async def test_sync_keeps_the_users_availability(
     _device(prefs, "sensor.garage_energy")["stat_rate"] = "sensor.garage_power"
     assert await _sync(hass, runtime, prefs) == []
     assert _number(hass, REST_POWER) == 200.0
-    assert entry.options["additional_options"] == {"availability": own}
+    assert helper_options(entry)["availability"] == own
     assert _power_record(runtime, REST)["availability"] is None
 
 

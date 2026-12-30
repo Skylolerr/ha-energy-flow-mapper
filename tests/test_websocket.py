@@ -1670,6 +1670,8 @@ def with_home(prefs: dict[str, Any]) -> dict[str, Any]:
 @pytest.fixture
 def home_supported(monkeypatch: pytest.MonkeyPatch) -> None:
     """Act as a release with the home meter, whose schema accepts it."""
+    if energy_access.home_supported():
+        return
     monkeypatch.setattr(energy_access, "home_supported", lambda: True)
     monkeypatch.setattr(energy_access, "validate", dict)
 
