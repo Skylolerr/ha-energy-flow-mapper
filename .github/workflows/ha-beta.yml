@@ -48,9 +48,10 @@ jobs:
         env:
           BETA: ${{ steps.beta.outputs.version }}
         # Not together with pytest-homeassistant-custom-component of
-        # requirements_test.txt, they supply the same fixtures.
+        # requirements_test.txt, they supply the same fixtures. Only that one
+        # brings pytest-cov along, which the pytest options in pyproject.toml need.
         run: |
-          pip install "pytest-homeassistant==${BETA}" $(grep -E "^(ruff|mypy)==" requirements_test.txt)
+          pip install "pytest-homeassistant==${BETA}" pytest-cov $(grep -E "^(ruff|mypy)==" requirements_test.txt)
           constraints="$(python -c 'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
           pip install --constraint "$constraints" habluetooth bleak bluetooth-auto-recovery
       - name: Run tests
